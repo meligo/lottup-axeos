@@ -31,11 +31,15 @@ typedef enum {
     SCR_MINING,
     SCR_WIFI,
     SCR_LOTTUP,
+    SCR_CHIPS, // colour display only, opened with the button
     MAX_SCREENS,
 } screen_t;
 
 #define SCREEN_UPDATE_MS 500
 #define BUTTON_WAKE_MS 5000
+#define CHIPS_SCREEN_MS 30000
+#define MAX_CHIP_ROWS 8
+#define CHIP_BAR_WIDTH 170
 
 #define SCR_CAROUSEL_START SCR_URLS
 #define BITAXE_LOGO_INVERTED_SIZE (77 * 30 * 2)
@@ -124,6 +128,10 @@ static lv_obj_t *wifi_uptime_label;
 static lv_obj_t *lottup_best_label;
 static lv_obj_t *lottup_odds_label;
 static lv_obj_t *lottup_tune_label;
+
+// Chips screen
+static lv_obj_t *chip_bars[MAX_CHIP_ROWS];
+static lv_obj_t *chip_labels[MAX_CHIP_ROWS];
 
 static lv_obj_t *notification_label;
 static lv_obj_t *identify_image;
@@ -600,6 +608,70 @@ static lv_obj_t * create_scr_lottup() {
     return scr;
 }
 
+// The colour panel takes the high byte first and the images are stored that way,
+// so LVGL's own colours need their bytes swapped (black and white don't)
+static lv_color_t panel_color(uint32_t hex) {
+    uint16_t c = lv_color_to_u16(lv_color_hex(hex));
+    c = (c >> 8) | (c << 8);
+    return lv_color_make((c >> 11) << 3, ((c >> 5) & 0x3F) << 2, (c & 0x1F) << 3);
+}
+
+// One row per ASIC: number, hashrate as a bar of what's expected, hashrate and errors
+static lv_obj_t * create_scr_chips(void) {
+    int count = GLOBAL_STATE->DEVICE_CONFIG.family.asic_count;
+    if (!use_stats_background() || count < 2 || count > MAX_CHIP_ROWS) return NULL;
+
+    lv_obj_t * scr = lv_obj_create(NULL);
+    lv_obj_set_style_pad_all(scr, 0, LV_PART_MAIN);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(scr, lv_color_black(), LV_PART_MAIN);
+
+    create_positioned_label(scr, 8, 4, 60, 16, &ui_font_OpenSansBold14, "Chips", LV_TEXT_ALIGN_LEFT);
+    create_positioned_label(scr, 196, 4, 60, 16, &ui_font_OpenSansBold13, "GH/s", LV_TEXT_ALIGN_RIGHT);
+    create_positioned_label(scr, 256, 4, 56, 16, &ui_font_OpenSansBold13, "Error", LV_TEXT_ALIGN_RIGHT);
+
+    for (int i = 0; i < count; i++) {
+        int y = 24 + i * 18;
+        char number[4];
+        snprintf(number, sizeof(number), "%d", i + 1);
+        create_positioned_label(scr, 8, y, 16, 16, &ui_font_OpenSansBold13, number, LV_TEXT_ALIGN_LEFT);
+
+        lv_obj_t * track = lv_obj_create(scr);
+        lv_obj_remove_style_all(track);
+        lv_obj_set_pos(track, 28, y + 3);
+        lv_obj_set_size(track, CHIP_BAR_WIDTH, 10);
+        lv_obj_set_style_bg_opa(track, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(track, panel_color(0x303030), LV_PART_MAIN);
+
+        chip_bars[i] = lv_obj_create(track);
+        lv_obj_remove_style_all(chip_bars[i]);
+        lv_obj_set_size(chip_bars[i], 0, 10);
+        lv_obj_set_style_bg_opa(chip_bars[i], LV_OPA_COVER, LV_PART_MAIN);
+
+        chip_labels[i] = create_positioned_label(scr, 202, y, 110, 16, &ui_font_OpenSansBold13, "--", LV_TEXT_ALIGN_RIGHT);
+    }
+    return scr;
+}
+
+static void update_chips_screen(void)
+{
+    HashrateMonitorModule * monitor = &GLOBAL_STATE->HASHRATE_MONITOR_MODULE;
+    if (!screens[SCR_CHIPS] || !monitor->is_initialized) return;
+
+    int count = GLOBAL_STATE->DEVICE_CONFIG.family.asic_count;
+    float expected = GLOBAL_STATE->POWER_MANAGEMENT_MODULE.expected_hashrate / count;
+    for (int i = 0; i < count; i++) {
+        float total = monitor->total_measurement[i].hashrate;
+        float error = total > 0 ? monitor->error_measurement[i].hashrate / total * 100.0f : 0;
+        float percent = expected > 0 ? total / expected * 100.0f : 0;
+        uint32_t color = percent < 5 ? 0xEF4444 : percent < 75 || error > 5 ? 0xF59E0B : 0x22C55E;
+
+        lv_obj_set_width(chip_bars[i], CHIP_BAR_WIDTH * (percent > 100 ? 100 : (int) percent) / 100);
+        lv_obj_set_style_bg_color(chip_bars[i], panel_color(color), LV_PART_MAIN);
+        lv_label_set_text_fmt(chip_labels[i], "%.0f   %.1f%%", total, error);
+    }
+}
+
 static void update_lottup_screen(void)
 {
     if (!lottup_best_label) return;
@@ -659,7 +731,7 @@ static bool screen_show(screen_t screen)
         is_valid = lv_obj_is_valid(scr);
         if (is_valid) {
             bool auto_del = current_screen == SCR_BITAXE_LOGO || current_screen == SCR_OSMU_LOGO;
-            if (use_stats_background() && screen == SCR_STATS) {
+            if (use_stats_background() && (screen == SCR_STATS || screen == SCR_CHIPS)) {
                 lv_screen_load(scr);
             } else {
                 lv_screen_load_anim(scr, LV_SCR_LOAD_ANIM_MOVE_LEFT, LV_DEF_REFR_PERIOD * 128 / 8, 0, auto_del);
@@ -757,7 +829,7 @@ void screen_next()
     do {
         next_scr++;
 
-        if (next_scr == MAX_SCREENS) {
+        if (next_scr == SCR_CHIPS) { // not part of the carousel
             next_scr = SCR_CAROUSEL_START;
         }
 
@@ -886,6 +958,10 @@ static void screen_update_cb(lv_timer_t * timer)
 
     if (use_stats_background()) {
         update_stats_background_labels(module, power_management);
+        if (get_current_screen() == SCR_CHIPS && current_screen_time_ms < CHIPS_SCREEN_MS) {
+            update_chips_screen();
+            return;
+        }
         screen_show(SCR_STATS);
         return;
     }
@@ -1030,7 +1106,9 @@ void screen_button_press()
     if (GLOBAL_STATE->SYSTEM_MODULE.identify_mode_time_ms > 0) {
         GLOBAL_STATE->SYSTEM_MODULE.identify_mode_time_ms = 0;
     } else if (use_stats_background()) {
-        screen_show(SCR_STATS);
+        bool to_chips = get_current_screen() == SCR_STATS && screens[SCR_CHIPS];
+        if (to_chips) update_chips_screen();
+        screen_show(to_chips ? SCR_CHIPS : SCR_STATS);
         lv_display_trigger_activity(NULL);
     } else {
         screen_next();
@@ -1098,6 +1176,7 @@ esp_err_t screen_start(GlobalState * global_state)
             screens[SCR_MINING] = create_scr_mining();
             screens[SCR_WIFI] = create_scr_wifi();
             screens[SCR_LOTTUP] = create_scr_lottup();
+            screens[SCR_CHIPS] = create_scr_chips();
 
             scr_create_overlay();
 
