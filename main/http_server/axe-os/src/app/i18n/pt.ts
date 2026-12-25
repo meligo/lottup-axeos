@@ -106,7 +106,7 @@ export const PT_TEXTS: Record<string, string> = {
   'Power': 'Consumo',
   'ASIC errors': 'Erros do ASIC',
   'What happened': 'O que aconteceu',
-  'Restarts, power cuts, pool switches and stops, so you can see why there\'s a gap. Anything over in half a minute isn\'t listed.': 'Reinícios, falhas de energia, mudanças de pool e paragens, para perceberes o porquê de uma falha no gráfico. O que passa em meio minuto não aparece.',
+  'Restarts, power cuts, pool switches, stops and changed settings, so you can see why there\'s a gap. Anything over in half a minute isn\'t listed.': 'Reinícios, falhas de energia, mudanças de pool, paragens e definições alteradas, para perceberes o porquê de uma falha no gráfico. O que passa em meio minuto não aparece.',
   'Power came on': 'A energia ligou-se',
   'Restarted on request, after an update or by itself': 'Reiniciou a pedido, após uma atualização ou sozinho',
   'Restarted after a crash': 'Reiniciou depois de um erro do firmware',
@@ -732,6 +732,8 @@ export const PT_PATTERNS: [string, string][] = [
   ['Miner time now: {}.', 'Hora do mineiro agora: {}.'],
 
   ['Now running {}', 'A usar agora {}'],
+  ['Setting changed: {} from {} to {}', 'Definição alterada: {} de {} para {}'],
+  ['Setting changed: {}', 'Definição alterada: {}'],
   ['Off for about {}', 'Desligado durante cerca de {}'],
   // Updates
   ['Running {}', 'A correr {}'],
