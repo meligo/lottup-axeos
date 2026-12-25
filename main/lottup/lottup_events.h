@@ -7,8 +7,8 @@
 typedef struct GlobalState GlobalState;
 
 // Lottup AxeOS: a diary of what happened to the miner (restarts and why, power
-// cuts, pool switches, pauses, overheating), so a gap in the history can be
-// explained. The last 200 events are kept and survive restarts.
+// cuts, pool switches, pauses, overheating, changed settings), so a gap in the
+// history can be explained. The last 200 events are kept and survive restarts.
 
 typedef enum {
     LOTTUP_EV_BOOT = 1,
@@ -27,6 +27,7 @@ typedef enum {
     LOTTUP_EV_WIFI_UP,
     LOTTUP_EV_LOW_HASHRATE,     // the watchdog restarted mining
     LOTTUP_EV_NO_SHARES,        // the same
+    LOTTUP_EV_SETTING,          // a setting changed, whoever changed it
 } lottup_event_t;
 
 void lottup_events_init(GlobalState * global_state);
