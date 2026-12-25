@@ -124,7 +124,7 @@ describe('SwarmComponent own miner', () => {
       localStorage.setItem('SWARM_VERSION', 'v1');
     }
     TestBed.configureTestingModule({
-      declarations: [SwarmComponent, ModalComponent, TooltipTextIconComponent],
+      declarations: [SwarmComponent, ModalComponent, TooltipTextIconComponent, SwarmCopyComponent, SwarmUpdateComponent],
       imports: [ReactiveFormsModule, FormsModule, TooltipDirective, DropdownComponent, SliderComponent,
         HashSuffixPipe, DiffSuffixPipe, DateAgoPipe, AddressPipe, SatsPipe],
       providers: [provideHttpClient(), provideToastr()]
