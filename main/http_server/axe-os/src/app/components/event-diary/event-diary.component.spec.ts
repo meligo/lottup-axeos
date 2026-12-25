@@ -44,7 +44,7 @@ describe('EventDiaryComponent', () => {
       { time: 1766600000, type: 'setting', name: 'pools 1.url', from: '', to: 'a-very-long-pool-addres' },
     ]);
     expect(text).toContain('Setting changed: frequency from 525 to 600');
-    expect(text).toContain('Setting changed: pools 0.password ');
+    expect(text).toMatch(/Setting changed: pools 0\.password(?! from)/);
     expect(text).toContain('Setting changed: pools 1.url from empty to a-very-long-pool-addres…');
   }));
 
