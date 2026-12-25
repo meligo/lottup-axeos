@@ -18,6 +18,7 @@ import { DiffSuffixPipe } from 'src/app/pipes/diff-suffix.pipe';
 import { DateAgoPipe } from 'src/app/pipes/date-ago.pipe';
 import { AddressPipe } from 'src/app/pipes/address.pipe';
 import { SatsPipe } from 'src/app/pipes/sats.pipe';
+import { LottupNumberPipe } from 'src/app/pipes/lottup-number.pipe';
 
 describe('SwarmComponent', () => {
   let component: SwarmComponent;
@@ -40,6 +41,7 @@ describe('SwarmComponent', () => {
         DropdownComponent,
         SliderComponent,
         HashSuffixPipe,
+        LottupNumberPipe,
         DiffSuffixPipe,
         DateAgoPipe,
         AddressPipe,
@@ -126,7 +128,7 @@ describe('SwarmComponent own miner', () => {
     TestBed.configureTestingModule({
       declarations: [SwarmComponent, ModalComponent, TooltipTextIconComponent, SwarmCopyComponent, SwarmUpdateComponent],
       imports: [ReactiveFormsModule, FormsModule, TooltipDirective, DropdownComponent, SliderComponent,
-        HashSuffixPipe, DiffSuffixPipe, DateAgoPipe, AddressPipe, SatsPipe],
+        HashSuffixPipe, DiffSuffixPipe, DateAgoPipe, AddressPipe, SatsPipe, LottupNumberPipe],
       providers: [provideHttpClient(), provideToastr()]
     });
     spyOn(TestBed.inject(HttpClient), 'get').and.callFake(((url: string) => {
