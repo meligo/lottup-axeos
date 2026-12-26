@@ -26,6 +26,7 @@
 #include "lottup_payout.h"
 #include "lottup_health.h"
 #include "lottup_pools.h"
+#include "lottup_telegram.h"
 
 static const char * TAG = "lottup_alerts";
 
@@ -52,7 +53,7 @@ static const char * TAG = "lottup_alerts";
 typedef struct {
     lottup_alert_priority_t priority;
     char title[64];
-    char body[320];
+    char body[400];
 } alert_t;
 
 static GlobalState * GLOBAL_STATE;
@@ -108,7 +109,7 @@ static bool send_ntfy(const alert_t * a)
     return err == ESP_OK;
 }
 
-static bool send_telegram(const alert_t * a)
+bool lottup_alerts_telegram_text(const char * text)
 {
     char token[96], chat[32];
     if (!lottup_config_get_str(KEY_TG_TOKEN, token, sizeof(token), NULL) || !token[0]) return false;
@@ -119,8 +120,6 @@ static bool send_telegram(const alert_t * a)
 
     cJSON * json = cJSON_CreateObject();
     if (!json) return false;
-    char text[400];
-    snprintf(text, sizeof(text), "%s\n%s", a->title, a->body);
     cJSON_AddStringToObject(json, "chat_id", chat);
     cJSON_AddStringToObject(json, "text", text);
     char * body = cJSON_PrintUnformatted(json);
@@ -129,8 +128,15 @@ static bool send_telegram(const alert_t * a)
 
     esp_err_t err = http_post(url, "application/json", body, NULL, 0);
     free(body);
-    if (err != ESP_OK) ESP_LOGW(TAG, "Telegram alert failed: %s", esp_err_to_name(err));
+    if (err != ESP_OK) ESP_LOGW(TAG, "Telegram message failed: %s", esp_err_to_name(err));
     return err == ESP_OK;
+}
+
+static bool send_telegram(const alert_t * a)
+{
+    char text[sizeof(a->title) + sizeof(a->body) + 2];
+    snprintf(text, sizeof(text), "%s\n%s", a->title, a->body);
+    return lottup_alerts_telegram_text(text);
 }
 
 static void sender_task(void * arg)
@@ -333,6 +339,7 @@ void lottup_alerts_start(GlobalState * global_state)
     lottup_events_init(global_state);
     lottup_achievements_init(global_state);
     lottup_pools_init(global_state);
+    lottup_telegram_start(global_state);
     queue = xQueueCreate(8, sizeof(alert_t));
     if (!queue) return;
     // Internal RAM stack: this task reads/writes flash (NVS, SPIFFS), which
@@ -361,6 +368,7 @@ void lottup_alerts_settings_json(cJSON * root)
     cJSON_AddStringToObject(a, "telegramToken", has_token ? MASKED : "");
     lottup_config_get_str(KEY_TG_CHAT, buf, sizeof(buf), "");
     cJSON_AddStringToObject(a, "telegramChatId", buf);
+    cJSON_AddBoolToObject(a, "telegramCommands", lottup_config_get_bool(LOTTUP_KEY_TG_COMMANDS, false));
     cJSON_AddBoolToObject(a, "onBlock", lottup_config_get_bool(KEY_ON_BLOCK, true));
     cJSON_AddBoolToObject(a, "onBestShare", lottup_config_get_bool(KEY_ON_BEST, true));
     cJSON_AddNumberToObject(a, "shareDiff", lottup_config_get_float(KEY_SHARE_DIFF, 0));
@@ -399,6 +407,7 @@ void lottup_alerts_apply_json(cJSON * root)
     apply_str(a, "ntfyUrl", KEY_NTFY, 160);
     apply_str(a, "telegramToken", KEY_TG_TOKEN, 96);
     apply_str(a, "telegramChatId", KEY_TG_CHAT, 32);
+    apply_bool(a, "telegramCommands", LOTTUP_KEY_TG_COMMANDS);
     apply_bool(a, "onBlock", KEY_ON_BLOCK);
     apply_bool(a, "onBestShare", KEY_ON_BEST);
     apply_bool(a, "onOverheat", KEY_ON_HOT);
@@ -414,6 +423,11 @@ void lottup_alerts_apply_json(cJSON * root)
 void lottup_alerts_get_telegram_token(char * buf, size_t len)
 {
     lottup_config_get_str(KEY_TG_TOKEN, buf, len, "");
+}
+
+void lottup_alerts_get_telegram_chat(char * buf, size_t len)
+{
+    lottup_config_get_str(KEY_TG_CHAT, buf, len, "");
 }
 
 bool lottup_alerts_autotune_enabled(void)

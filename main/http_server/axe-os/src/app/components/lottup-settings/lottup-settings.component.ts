@@ -29,6 +29,7 @@ interface ILottupSettings {
     ntfyUrl: string;
     telegramToken: string;
     telegramChatId: string;
+    telegramCommands?: boolean;
     onBlock: boolean;
     onBestShare: boolean;
     shareDiff: number;

@@ -1,0 +1,315 @@
+#include <ctype.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+#include "cJSON.h"
+#include "esp_crt_bundle.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_random.h"
+#include "esp_system.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+#include "global_state.h"
+
+#include "lottup_alerts.h"
+#include "lottup_config.h"
+#include "lottup_summary.h"
+#include "lottup_telegram.h"
+
+static const char * TAG = "lottup_telegram";
+
+#define POLL_MS         10000   // plus up to 5 s, so the miners of a home don't all ask at once
+#define BACK_OFF_MS     30000   // after Telegram refused or didn't answer
+#define FRESH_S         120     // older messages are never acted on
+
+static GlobalState * GLOBAL_STATE;
+
+static esp_http_client_handle_t client;
+static char client_token[96];
+static char response[3072];
+static int response_len;
+
+bool lottup_telegram_parse(const char * text, char * command, size_t command_len, char * target, size_t target_len)
+{
+    command[0] = target[0] = '\0';
+    if (!text || text[0] != '/') return false;
+    const char * p = text + 1;
+    size_t n = 0;
+    while (*p && !isspace((unsigned char) *p) && *p != '@') {
+        if (n + 1 < command_len) command[n++] = (char) tolower((unsigned char) *p);
+        p++;
+    }
+    command[n] = '\0';
+    while (*p && !isspace((unsigned char) *p)) p++;     // "@my_bot"
+    while (isspace((unsigned char) *p)) p++;
+    n = 0;
+    while (*p && !isspace((unsigned char) *p)) {
+        if (n + 1 < target_len) target[n++] = *p;
+        p++;
+    }
+    target[n] = '\0';
+    return command[0] != '\0';
+}
+
+// ---------------------------------------------------------------------------
+// Answering
+// ---------------------------------------------------------------------------
+
+static void say(const char * format, ...)
+{
+    char text[480];
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    lottup_alerts_telegram_text(text);
+}
+
+static const char * my_name(void)
+{
+    const char * name = GLOBAL_STATE->SYSTEM_MODULE.mdns_hostname;
+    return name[0] ? name : "bitaxe";
+}
+
+static void format_hashrate(double ghs, char * buf, size_t len)
+{
+    if (ghs >= 1000) snprintf(buf, len, "%.2f TH/s", ghs / 1000);
+    else snprintf(buf, len, "%.0f GH/s", ghs);
+}
+
+static void format_uptime(char * buf, size_t len)
+{
+    int64_t s = (esp_timer_get_time() - GLOBAL_STATE->SYSTEM_MODULE.start_time_us) / 1000000;
+    if (s >= 86400) snprintf(buf, len, "%lldd %lldh", (long long) (s / 86400), (long long) (s % 86400 / 3600));
+    else if (s >= 3600) snprintf(buf, len, "%lldh %lldm", (long long) (s / 3600), (long long) (s % 3600 / 60));
+    else snprintf(buf, len, "%lldm", (long long) (s / 60));
+}
+
+static const PoolConfig * current_pool(void)
+{
+    SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
+    int index = sys->is_using_fallback ? sys->secondary_pool_index : sys->primary_pool_index;
+    return index < MAX_POOLS ? &sys->pools[index] : NULL;
+}
+
+static void say_status(void)
+{
+    SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
+    PowerManagementModule * power = &GLOBAL_STATE->POWER_MANAGEMENT_MODULE;
+    char hashrate[24], uptime[24];
+    format_hashrate(sys->hashrate_10m > 0 ? sys->hashrate_10m : sys->current_hashrate, hashrate, sizeof(hashrate));
+    format_uptime(uptime, sizeof(uptime));
+
+    const char * state = sys->hardware_fault ? "\n⚠ Hardware fault"
+                       : sys->overheat_mode ? "\n⚠ Overheated"
+                       : sys->mining_paused ? "\n⏸ Mining is paused"
+                       : sys->pools_unavailable ? "\n⚠ No pool can be reached"
+                       : sys->is_using_fallback ? "\n⚠ On the fallback pool"
+                       : "";
+    const PoolConfig * pool = current_pool();
+    say("⛏ %s\n"
+        "• %s\n"
+        "• %.0f °C, %.1f W\n"
+        "• Running for %s\n"
+        "• Pool: %s%s",
+        my_name(), hashrate, power->chip_temp_avg, power->power, uptime,
+        pool && pool->url ? pool->url : "none", state);
+}
+
+static void say_best(void)
+{
+    SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
+    say("🏆 %s\n• Best share ever: %s\n• Since the last restart: %s%s",
+        my_name(), sys->best_diff_string, sys->best_session_diff_string,
+        sys->block_found > 0 ? "\n🎉 It has found a block!" : "");
+}
+
+static void say_pool(void)
+{
+    SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
+    const PoolConfig * pool = current_pool();
+    say("🏊 %s\n• %s:%u (%s)\n• Shares: %llu accepted, %llu rejected",
+        my_name(), pool && pool->url ? pool->url : "none", pool ? pool->port : 0,
+        sys->is_using_fallback ? "fallback pool" : "main pool",
+        (unsigned long long) sys->shares_accepted, (unsigned long long) sys->shares_rejected);
+}
+
+static void say_help(void)
+{
+    say("⛏ %s listens to:\n"
+        "/status, /best, /pool, /summary, /version\n"
+        "/pause, /resume, /restart\n"
+        "Add a miner's name to ask one miner: /status %s\n"
+        "The last three need a name or \"all\": /restart %s",
+        my_name(), my_name(), my_name());
+}
+
+static void handle(const char * text)
+{
+    char command[16], target[40];
+    if (!lottup_telegram_parse(text, command, sizeof(command), target, sizeof(target))) return;
+
+    bool all = strcasecmp(target, "all") == 0;
+    if (target[0] && !all && strcasecmp(target, my_name()) != 0) return;   // for another miner
+
+    SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
+    bool changes = !strcmp(command, "pause") || !strcmp(command, "resume") || !strcmp(command, "restart");
+    if (changes && !target[0]) {
+        say("%s: which miner? /%s %s, or /%s all", my_name(), command, my_name(), command);
+        return;
+    }
+
+    ESP_LOGI(TAG, "Command from Telegram: /%s %s", command, target);
+    if (!strcmp(command, "status")) {
+        say_status();
+    } else if (!strcmp(command, "best")) {
+        say_best();
+    } else if (!strcmp(command, "pool")) {
+        say_pool();
+    } else if (!strcmp(command, "summary")) {
+        if (!lottup_summary_send_now()) say("%s: the clock isn't set yet, try again in a minute", my_name());
+    } else if (!strcmp(command, "version")) {
+        say("%s runs %s", my_name(), sys->version ? sys->version : "an unknown version");
+    } else if (!strcmp(command, "help") || !strcmp(command, "start")) {
+        say_help();
+    } else if (!strcmp(command, "pause")) {
+        sys->mining_paused = true;
+        say("⏸ %s: mining is paused. /resume %s starts it again.", my_name(), my_name());
+    } else if (!strcmp(command, "resume")) {
+        sys->mining_paused = false;
+        say("▶ %s: mining again.", my_name());
+    } else if (!strcmp(command, "restart")) {
+        say("🔄 %s: restarting now.", my_name());
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        esp_restart();
+    }
+    // Anything else is left alone: the chat may have other bots and commands
+}
+
+// ---------------------------------------------------------------------------
+// Asking Telegram for the newest message
+// ---------------------------------------------------------------------------
+
+static esp_err_t on_http(esp_http_client_event_t * event)
+{
+    if (event->event_id == HTTP_EVENT_ON_DATA) {
+        int room = (int) sizeof(response) - 1 - response_len;
+        int n = event->data_len < room ? event->data_len : room;
+        if (n > 0) {
+            memcpy(response + response_len, event->data, n);
+            response_len += n;
+            response[response_len] = '\0';
+        }
+    }
+    return ESP_OK;
+}
+
+static void drop_client(void)
+{
+    if (client) esp_http_client_cleanup(client);
+    client = NULL;
+}
+
+// The newest update, or NULL. offset=-1 asks for the last one only and leaves
+// it there for the other miners; one connection is kept open between calls.
+static cJSON * newest_update(const char * token, int * status)
+{
+    *status = 0;
+    if (client && strcmp(token, client_token) != 0) drop_client();
+    if (!client) {
+        char url[192];
+        snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/getUpdates?offset=-1&limit=1&timeout=0", token);
+        esp_http_client_config_t config = {
+            .url = url,
+            .timeout_ms = 10000,
+            .crt_bundle_attach = esp_crt_bundle_attach,
+            .event_handler = on_http,
+            .keep_alive_enable = true,
+        };
+        client = esp_http_client_init(&config);
+        if (!client) return NULL;
+        strlcpy(client_token, token, sizeof(client_token));
+    }
+
+    response_len = 0;
+    response[0] = '\0';
+    esp_err_t err = esp_http_client_perform(client);
+    if (err == ESP_OK) *status = esp_http_client_get_status_code(client);
+    if (err != ESP_OK || *status != 200) {
+        ESP_LOGW(TAG, "Telegram didn't answer the question for new messages (%s, HTTP %d)", esp_err_to_name(err), *status);
+        drop_client();
+        return NULL;
+    }
+    return cJSON_Parse(response);
+}
+
+static bool from_my_chat(const cJSON * message, const char * chat)
+{
+    const cJSON * from = cJSON_GetObjectItem(message, "chat");
+    const cJSON * id = cJSON_GetObjectItem(from, "id");
+    const cJSON * username = cJSON_GetObjectItem(from, "username");
+    char text[32];
+    if (cJSON_IsNumber(id)) {
+        snprintf(text, sizeof(text), "%.0f", id->valuedouble);
+        if (strcmp(text, chat) == 0) return true;
+    }
+    return chat[0] == '@' && cJSON_IsString(username) && strcasecmp(username->valuestring, chat + 1) == 0;
+}
+
+static void telegram_task(void * arg)
+{
+    double last_id = -1;
+    bool primed = false;    // the message that was newest when we started is never acted on
+
+    while (1) {
+        vTaskDelay(pdMS_TO_TICKS(POLL_MS + esp_random() % 5000));
+
+        char token[96], chat[32];
+        lottup_alerts_get_telegram_token(token, sizeof(token));
+        lottup_alerts_get_telegram_chat(chat, sizeof(chat));
+        if (!lottup_config_get_bool(LOTTUP_KEY_TG_COMMANDS, false) || !token[0] || !chat[0]
+            || !GLOBAL_STATE->SYSTEM_MODULE.is_connected) {
+            drop_client();
+            primed = false;
+            continue;
+        }
+
+        int status;
+        cJSON * root = newest_update(token, &status);
+        if (!root) {
+            vTaskDelay(pdMS_TO_TICKS(BACK_OFF_MS));
+            continue;
+        }
+
+        const cJSON * update = cJSON_GetArrayItem(cJSON_GetObjectItem(root, "result"), 0);
+        const cJSON * id = cJSON_GetObjectItem(update, "update_id");
+        if (cJSON_IsNumber(id) && id->valuedouble != last_id) {
+            last_id = id->valuedouble;
+            const cJSON * message = cJSON_GetObjectItem(update, "message");
+            const cJSON * text = cJSON_GetObjectItem(message, "text");
+            const cJSON * date = cJSON_GetObjectItem(message, "date");
+            time_t now = time(NULL);
+            bool fresh = !cJSON_IsNumber(date) || now < 1600000000 || now - (time_t) date->valuedouble <= FRESH_S;
+            if (primed && fresh && cJSON_IsString(text) && from_my_chat(message, chat)) {
+                handle(text->valuestring);
+            }
+        }
+        primed = true;
+        cJSON_Delete(root);
+    }
+}
+
+void lottup_telegram_start(GlobalState * global_state)
+{
+    GLOBAL_STATE = global_state;
+    // Internal RAM stack: this task reads settings from flash (NVS)
+    if (xTaskCreate(telegram_task, "lottup telegram", 8192, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Error creating Telegram task");
+    }
+}

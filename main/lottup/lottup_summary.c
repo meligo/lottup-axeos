@@ -83,7 +83,7 @@ static void build_and_send(bool reset)
     lottup_history_stats_t st;
     bool have_history = lottup_history_stats(time(NULL) - DAY_S, price_normal > 0 ? price_at : NULL, &st);
 
-    char body[320], part[128], hr[24], best[16], best_ever[16], odds[32];
+    char body[400], part[128], hr[24], best[16], best_ever[16], odds[32];
     body[0] = '\0';
 
     // Hashrate and time mining
@@ -92,13 +92,13 @@ static void build_and_send(bool reset)
     if (have_history) {
         double mining_pct = 100.0 * st.mining_records / st.records;
         if (st.records < 96) {
-            snprintf(part, sizeof(part), "%s average, mining %.0f%% of the time (only %.0f hours of history so far). ",
+            snprintf(part, sizeof(part), "⛏ %s average\n⏱ Mining %.0f%% of the time (only %.0f hours of history so far)\n",
                      hr, mining_pct, st.records / 4.0);
         } else {
-            snprintf(part, sizeof(part), "%s average, mining %.0f%% of the time. ", hr, mining_pct);
+            snprintf(part, sizeof(part), "⛏ %s average\n⏱ Mining %.0f%% of the time\n", hr, mining_pct);
         }
     } else {
-        snprintf(part, sizeof(part), "%s average. ", hr);
+        snprintf(part, sizeof(part), "⛏ %s average\n", hr);
     }
     strlcat(body, part, sizeof(body));
 
@@ -107,19 +107,19 @@ static void build_and_send(bool reset)
     if (reset) shares_at_last_summary = sys->shares_accepted;
     suffixString((uint64_t) day_best, best, sizeof(best), 0);
     suffixString(sys->best_nonce_diff, best_ever, sizeof(best_ever), 0);
-    snprintf(part, sizeof(part), "%llu shares accepted, best %s (best ever %s). ", (unsigned long long) shares, best, best_ever);
+    snprintf(part, sizeof(part), "✅ %llu shares accepted\n🏆 Best share %s (best ever %s)\n", (unsigned long long) shares, best, best_ever);
     strlcat(body, part, sizeof(body));
     if (reset) day_best = 0;
 
     if (sys->block_found > 0) {
-        snprintf(part, sizeof(part), "Blocks found: %d! ", sys->block_found);
+        snprintf(part, sizeof(part), "🎉 Blocks found: %d!\n", sys->block_found);
         strlcat(body, part, sizeof(body));
     }
 
     // Energy and cost
     if (have_history) {
-        if (price_normal > 0) snprintf(part, sizeof(part), "Energy %.2f kWh, cost %.2f %s. ", st.kwh, st.cost, currency);
-        else snprintf(part, sizeof(part), "Energy %.2f kWh. ", st.kwh);
+        if (price_normal > 0) snprintf(part, sizeof(part), "⚡ %.2f kWh, cost %.2f %s\n", st.kwh, st.cost, currency);
+        else snprintf(part, sizeof(part), "⚡ %.2f kWh\n", st.kwh);
         strlcat(body, part, sizeof(body));
     }
 
@@ -129,7 +129,7 @@ static void build_and_send(bool reset)
     if (network > 0 && hashes_per_s > 0) {
         double expected_s = network / hashes_per_s;
         format_one_in(-expm1(-365.25 * DAY_S / expected_s), odds, sizeof(odds));
-        snprintf(part, sizeof(part), "Odds of a block this year: %s.", odds);
+        snprintf(part, sizeof(part), "🎲 Odds of a block this year: %s", odds);
         strlcat(body, part, sizeof(body));
     }
 
