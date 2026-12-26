@@ -173,7 +173,7 @@ static void say_payout(void)
     double mine = GLOBAL_STATE->coinbase_value_user_satoshis / 1e8;
     double price = 0;
     if (total > 0) lottup_netwatch_price("USD", &price);
-    char rest[288], total_usd[32], mine_usd[32], fee_usd[32];
+    char rest[320], total_usd[40], mine_usd[40], fee_usd[40];
     in_dollars(total, price, total_usd, sizeof(total_usd));
     in_dollars(mine, price, mine_usd, sizeof(mine_usd));
     in_dollars(total - mine, price, fee_usd, sizeof(fee_usd));
@@ -190,9 +190,9 @@ static void say_payout(void)
         snprintf(rest, sizeof(rest), L("• A block now pays you all of it: %.4f BTC%s\n• No pool fee",
                                        "• Um bloco paga-te agora tudo: %.4f BTC%s\n• Sem taxa da pool"), mine, mine_usd);
     }
-    char rate[64] = "";
+    char rate[96] = "";
     if (price > 0) {
-        char one[32];
+        char one[40];
         in_dollars(1, price, one, sizeof(one));
         snprintf(rate, sizeof(rate), L("\n• 1 BTC is%s now", "\n• 1 BTC vale agora%s"), one);
     }
