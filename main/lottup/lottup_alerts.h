@@ -42,6 +42,9 @@ void lottup_alerts_get_telegram_chat(char * buf, size_t len);
 // alerts are English only.
 bool lottup_alerts_portuguese(void);
 
+// Calls a method of the Telegram bot with a JSON body. False if it failed.
+bool lottup_alerts_telegram_call(const char * method, const char * json);
+
 // Sends a text to the Telegram chat only, right away (takes a few seconds).
 // False if Telegram isn't set up or didn't take it.
 bool lottup_alerts_telegram_text(const char * text);

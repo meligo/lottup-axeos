@@ -1,6 +1,7 @@
 #include <ctype.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <time.h>
@@ -212,6 +213,46 @@ static void say_help(void)
         my_name(), my_name(), my_name());
 }
 
+// Tells Telegram which commands exist, so its apps list them after typing "/"
+// (in a private chat with the bot or in a group; channels never show the list)
+static bool register_commands(void)
+{
+    static const char * const list[][3] = {
+        { "status", "Hashrate, temperature, power and pool of every miner", "estado|Hashrate, temperatura, consumo e pool de cada minerador" },
+        { "best", "Best share ever and since the last restart", "melhor|Melhor share de sempre e desde o último reinício" },
+        { "pool", "The pool and the shares it accepted", "pool|A pool e as shares que aceitou" },
+        { "payout", "Where a found block would go, and the pool's fee", "pagamento|Para onde iria um bloco, e a taxa da pool" },
+        { "summary", "The daily summary, now", "resumo|O resumo diário, agora" },
+        { "version", "The version every miner runs", "versao|A versão de cada minerador" },
+        { "pause", "Pause mining: add a miner's name or all", "pausar|Pausar a mineração: junta o nome de um minerador ou todos" },
+        { "resume", "Mine again: add a miner's name or all", "retomar|Voltar a minerar: junta o nome de um minerador ou todos" },
+        { "restart", "Restart: add a miner's name or all", "reiniciar|Reiniciar: junta o nome de um minerador ou todos" },
+        { "help", "What the miners listen to", "ajuda|Ao que os mineradores respondem" },
+    };
+    bool portuguese = lottup_alerts_portuguese();
+    cJSON * root = cJSON_CreateObject();
+    cJSON * commands = cJSON_AddArrayToObject(root, "commands");
+    for (size_t i = 0; commands && i < sizeof(list) / sizeof(list[0]); i++) {
+        char name[16];
+        const char * description = list[i][1];
+        strlcpy(name, list[i][0], sizeof(name));
+        if (portuguese) {
+            const char * bar = strchr(list[i][2], '|');
+            snprintf(name, sizeof(name), "%.*s", (int) (bar - list[i][2]), list[i][2]);
+            description = bar + 1;
+        }
+        cJSON * item = cJSON_CreateObject();
+        cJSON_AddStringToObject(item, "command", name);
+        cJSON_AddStringToObject(item, "description", description);
+        cJSON_AddItemToArray(commands, item);
+    }
+    char * body = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    bool done = body && lottup_alerts_telegram_call("setMyCommands", body);
+    free(body);
+    return done;
+}
+
 static void handle(const char * text)
 {
     char command[16], target[40];
@@ -341,6 +382,7 @@ static void telegram_task(void * arg)
 {
     double last_id = -1;
     bool primed = false;    // the message that was newest when we started is never acted on
+    int registered = -1;    // the language the command list was last sent in
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(POLL_MS + esp_random() % 5000));
@@ -379,6 +421,9 @@ static void telegram_task(void * arg)
         }
         primed = true;
         cJSON_Delete(root);
+
+        int language = lottup_alerts_portuguese();
+        if (registered != language && register_commands()) registered = language;
     }
 }
 

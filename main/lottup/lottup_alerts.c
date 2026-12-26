@@ -114,14 +114,18 @@ static bool send_ntfy(const alert_t * a)
     return err == ESP_OK;
 }
 
+bool lottup_alerts_telegram_call(const char * method, const char * json)
+{
+    char token[96], url[176];
+    if (!lottup_config_get_str(KEY_TG_TOKEN, token, sizeof(token), NULL) || !token[0]) return false;
+    snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/%s", token, method);
+    return http_post(url, "application/json", json, NULL, 0) == ESP_OK;
+}
+
 bool lottup_alerts_telegram_text(const char * text)
 {
-    char token[96], chat[32];
-    if (!lottup_config_get_str(KEY_TG_TOKEN, token, sizeof(token), NULL) || !token[0]) return false;
+    char chat[32];
     if (!lottup_config_get_str(KEY_TG_CHAT, chat, sizeof(chat), NULL) || !chat[0]) return false;
-
-    char url[160];
-    snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/sendMessage", token);
 
     cJSON * json = cJSON_CreateObject();
     if (!json) return false;
@@ -131,10 +135,10 @@ bool lottup_alerts_telegram_text(const char * text)
     cJSON_Delete(json);
     if (!body) return false;
 
-    esp_err_t err = http_post(url, "application/json", body, NULL, 0);
+    bool sent = lottup_alerts_telegram_call("sendMessage", body);
     free(body);
-    if (err != ESP_OK) ESP_LOGW(TAG, "Telegram message failed: %s", esp_err_to_name(err));
-    return err == ESP_OK;
+    if (!sent) ESP_LOGW(TAG, "Telegram message failed");
+    return sent;
 }
 
 static bool send_telegram(const alert_t * a)
