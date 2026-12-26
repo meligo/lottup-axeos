@@ -142,15 +142,43 @@ static void say_pool(void)
         (unsigned long long) sys->shares_accepted, (unsigned long long) sys->shares_rejected);
 }
 
+// Where a found block would go, read from the work the pool hands out
+static void say_payout(void)
+{
+    const PoolConfig * pool = current_pool();
+    char address[96];
+    strlcpy(address, pool && pool->user ? pool->user : "", sizeof(address));
+    char * worker = strchr(address, '.');
+    if (worker) *worker = '\0';
+
+    double total = GLOBAL_STATE->coinbase_value_total_satoshis / 1e8;
+    double mine = GLOBAL_STATE->coinbase_value_user_satoshis / 1e8;
+    char rest[224];
+    if (total <= 0) {
+        snprintf(rest, sizeof(rest), "%s", L("• The pool's work doesn't show where a block would go (\"Decode coinbase\" is off, or no work yet)",
+                                             "• O trabalho da pool não mostra para onde iria um bloco (\"Decode coinbase\" desligado, ou ainda sem trabalho)"));
+    } else if (mine <= 0) {
+        snprintf(rest, sizeof(rest), L("⚠ None of the %.4f BTC of a block would go to this address", "⚠ Nada dos %.4f BTC de um bloco iria para este endereço"), total);
+    } else if (total - mine > 0) {
+        snprintf(rest, sizeof(rest), L("• A block now pays you %.4f BTC of %.4f BTC\n• Pool fee: %.4f BTC (%.1f%%)",
+                                       "• Um bloco paga-te agora %.4f BTC de %.4f BTC\n• Taxa da pool: %.4f BTC (%.1f%%)"),
+                 mine, total, total - mine, 100 * (total - mine) / total);
+    } else {
+        snprintf(rest, sizeof(rest), L("• A block now pays you all of it: %.4f BTC\n• No pool fee",
+                                       "• Um bloco paga-te agora tudo: %.4f BTC\n• Sem taxa da pool"), mine);
+    }
+    say(L("💰 %s\n• Address: %s\n%s", "💰 %s\n• Endereço: %s\n%s"), my_name(), address[0] ? address : "?", rest);
+}
+
 static void say_help(void)
 {
     say(L("⛏ %s listens to:\n"
-          "/status, /best, /pool, /summary, /version\n"
+          "/status, /best, /pool, /payout, /summary, /version\n"
           "/pause, /resume, /restart\n"
           "Add a miner's name to ask one miner: /status %s\n"
           "The last three need a name or \"all\": /restart %s",
           "⛏ %s responde a:\n"
-          "/estado, /melhor, /pool, /resumo, /versao\n"
+          "/estado, /melhor, /pool, /pagamento, /resumo, /versao\n"
           "/pausar, /retomar, /reiniciar\n"
           "Junta o nome de um minerador para perguntar só a esse: /estado %s\n"
           "Os três últimos precisam de um nome ou de \"todos\": /reiniciar %s"),
@@ -164,7 +192,7 @@ static void handle(const char * text)
 
     // The Portuguese names mean the same; the answer says what was typed
     static const char * const same[][2] = {
-        { "estado", "status" }, { "melhor", "best" }, { "resumo", "summary" }, { "versao", "version" }, { "ajuda", "help" },
+        { "estado", "status" }, { "pagamento", "payout" }, { "melhor", "best" }, { "resumo", "summary" }, { "versao", "version" }, { "ajuda", "help" },
         { "pausar", "pause" }, { "retomar", "resume" }, { "reiniciar", "restart" },
     };
     char typed[16];
@@ -190,6 +218,8 @@ static void handle(const char * text)
         say_best();
     } else if (!strcmp(command, "pool")) {
         say_pool();
+    } else if (!strcmp(command, "payout")) {
+        say_payout();
     } else if (!strcmp(command, "summary")) {
         if (!lottup_summary_send_now()) say(L("%s: the clock isn't set yet, try again in a minute", "%s: o relógio ainda não está certo, tenta daqui a um minuto"), my_name());
     } else if (!strcmp(command, "version")) {
