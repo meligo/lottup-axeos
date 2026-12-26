@@ -5,7 +5,9 @@
 
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -20,6 +22,7 @@
 #include "lottup_alerts.h"
 #include "lottup_config.h"
 #include "lottup_events.h"
+#include "lottup_history.h"
 #include "lottup_watchdog.h"
 #include "lottup_summary.h"
 #include "lottup_quiet.h"
@@ -41,6 +44,7 @@ static const char * TAG = "lottup_alerts";
 #define KEY_ON_POOL     "al_pool"
 #define KEY_ON_PAYOUT   "al_payout"
 #define KEY_ON_TUNE     "al_tune"
+#define KEY_ON_BOOT     "al_boot"       // a message when it runs again after a restart
 #define KEY_POOL_HASH   "al_pool_hash"
 #define KEY_NEAR        "al_near"       // near miss: a share above 1/N of a block, 0 = off
 #define KEY_NEAR_DIFF   "nm_diff"       // closest call so far
@@ -211,6 +215,39 @@ static void format_diff(double diff, char * buf, size_t len)
     suffixString((uint64_t) diff, buf, len, 0);
 }
 
+#define L(english, portuguese) (lottup_alerts_portuguese() ? (portuguese) : (english))
+
+// "Back up" once the miner is online again: why it restarted, how long it was
+// off when that was more than a restart takes, and the version it runs.
+static void send_back_up(void)
+{
+    const char * why;
+    switch (esp_reset_reason()) {
+        case ESP_RST_POWERON:  why = L("the power came back on", "a energia voltou"); break;
+        case ESP_RST_SW:       why = L("it was restarted", "foi reiniciado"); break;
+        case ESP_RST_PANIC:    why = L("it crashed and restarted itself", "falhou e reiniciou sozinho"); break;
+        case ESP_RST_INT_WDT:
+        case ESP_RST_TASK_WDT:
+        case ESP_RST_WDT:      why = L("it hung and restarted itself", "bloqueou e reiniciou sozinho"); break;
+        case ESP_RST_BROWNOUT: why = L("the power dipped", "a energia baixou demasiado"); break;
+        default:               why = L("it was reset", "foi reposto"); break;
+    }
+
+    char off[64] = "";
+    time_t now = time(NULL), last = lottup_history_on_until();
+    if (now > 1600000000 && last && now - last >= 31 * 60) {
+        long minutes = (long) (now - last) / 60;
+        if (minutes >= 2 * 1440) snprintf(off, sizeof(off), L("\n⏱ Off for about %ld days", "\n⏱ Desligado cerca de %ld dias"), minutes / 1440);
+        else if (minutes >= 120) snprintf(off, sizeof(off), L("\n⏱ Off for about %ld hours", "\n⏱ Desligado cerca de %ld horas"), minutes / 60);
+        else snprintf(off, sizeof(off), L("\n⏱ Off for about %ld minutes", "\n⏱ Desligado cerca de %ld minutos"), minutes);
+    }
+
+    char msg[224];
+    snprintf(msg, sizeof(msg), L("✅ Running again: %s%s\n📦 Version %s", "✅ A funcionar outra vez: %s%s\n📦 Versão %s"),
+             why, off, esp_app_get_description()->version);
+    lottup_alerts_send(LOTTUP_ALERT_INFO, L("Back up", "De volta"), msg);
+}
+
 static void monitor_task(void * arg)
 {
     SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
@@ -226,10 +263,17 @@ static void monitor_task(void * arg)
     uint32_t hash = pool_settings_hash(user, sizeof(user)) & 0xFFFF;
     if (stored_hash != hash) lottup_config_set_u16(KEY_POOL_HASH, hash);
     int minute = 0;
+    bool back_up_sent = false;
 
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(5000));
         int64_t now = esp_timer_get_time();
+
+        // Wait for the clock (to say how long it was off), but not forever
+        if (!back_up_sent && sys->is_connected && (time(NULL) > 1600000000 || now > 120 * 1000000LL)) {
+            back_up_sent = true;
+            if (lottup_config_get_bool(KEY_ON_BOOT, true)) send_back_up();
+        }
         char msg[192], d1[16], d2[16];
 
         lottup_watchdog_tick(now);
@@ -378,6 +422,7 @@ void lottup_alerts_settings_json(cJSON * root)
     cJSON_AddBoolToObject(a, "onOverheat", lottup_config_get_bool(KEY_ON_HOT, true));
     cJSON_AddBoolToObject(a, "onPoolDown", lottup_config_get_bool(KEY_ON_POOL, true));
     cJSON_AddBoolToObject(a, "onPayoutChange", lottup_config_get_bool(KEY_ON_PAYOUT, true));
+    cJSON_AddBoolToObject(a, "onRestart", lottup_config_get_bool(KEY_ON_BOOT, true));
     cJSON_AddBoolToObject(a, "onAutotune", lottup_config_get_bool(KEY_ON_TUNE, true));
     cJSON_AddNumberToObject(a, "nearMiss", lottup_config_get_float(KEY_NEAR, DEFAULT_NEAR));
 
@@ -419,6 +464,7 @@ void lottup_alerts_apply_json(cJSON * root)
     apply_bool(a, "onPoolDown", KEY_ON_POOL);
     apply_bool(a, "onPayoutChange", KEY_ON_PAYOUT);
     apply_bool(a, "onAutotune", KEY_ON_TUNE);
+    apply_bool(a, "onRestart", KEY_ON_BOOT);
     cJSON * near = cJSON_GetObjectItem(a, "nearMiss");
     if (cJSON_IsNumber(near) && near->valuedouble >= 0 && near->valuedouble <= 1e9) lottup_config_set_float(KEY_NEAR, (float) near->valuedouble);
     cJSON * diff = cJSON_GetObjectItem(a, "shareDiff");

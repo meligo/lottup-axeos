@@ -205,7 +205,7 @@
               <option value="en">English</option>
               <option value="pt">Português</option>
             </select>
-            <span class="text-secondary text-sm">For these answers and the daily summary. The other alerts are in English.</span>
+            <span class="text-secondary text-sm">For these answers, the daily summary and the message after a restart. The other alerts are in English.</span>
           </div>
         </div>
 
@@ -226,6 +226,7 @@
         <label class="flex items-start gap-2 leading-snug"><input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="alerts.onOverheat" /> The miner overheats</label>
         <label class="flex items-start gap-2 leading-snug"><input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="alerts.onPoolDown" /> It can't reach a pool</label>
         <label class="flex items-start gap-2 leading-snug"><input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="alerts.onPayoutChange" /> Pool or payout settings change</label>
+        <label class="flex items-start gap-2 leading-snug"><input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="alerts.onRestart" /> It's running again after a restart or a power cut</label>
         <label class="flex items-start gap-2 leading-snug"><input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="alerts.onAutotune" /> Autotune finishes or adjusts something</label>
         <label class="flex items-start gap-2 leading-snug"><input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="healthEnabled" /> Hardware needs attention: fan not spinning, power supply sagging, weak Wi-Fi</label>
         @if (settings.health.lastEvent) {

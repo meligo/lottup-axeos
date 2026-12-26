@@ -19,6 +19,7 @@
 
 #include "lottup_alerts.h"
 #include "lottup_config.h"
+#include "lottup_netwatch.h"
 #include "lottup_summary.h"
 #include "lottup_telegram.h"
 
@@ -142,7 +143,24 @@ static void say_pool(void)
         (unsigned long long) sys->shares_accepted, (unsigned long long) sys->shares_rejected);
 }
 
-// Where a found block would go, read from the work the pool hands out
+// " ($153,554)", or nothing when the price isn't known
+static void in_dollars(double btc, double price, char * buf, size_t len)
+{
+    buf[0] = '\0';
+    if (price <= 0) return;
+    char digits[24], grouped[32];
+    snprintf(digits, sizeof(digits), "%.0f", btc * price);
+    int n = (int) strlen(digits), g = 0;
+    for (int i = 0; i < n; i++) {
+        if (i && (n - i) % 3 == 0) grouped[g++] = lottup_alerts_portuguese() ? ' ' : ',';
+        grouped[g++] = digits[i];
+    }
+    grouped[g] = '\0';
+    snprintf(buf, len, " ($%s)", grouped);
+}
+
+// Where a found block would go, read from the work the pool hands out, with
+// the amounts in dollars at the price of this moment
 static void say_payout(void)
 {
     const PoolConfig * pool = current_pool();
@@ -153,21 +171,32 @@ static void say_payout(void)
 
     double total = GLOBAL_STATE->coinbase_value_total_satoshis / 1e8;
     double mine = GLOBAL_STATE->coinbase_value_user_satoshis / 1e8;
-    char rest[224];
+    double price = 0;
+    if (total > 0) lottup_netwatch_price("USD", &price);
+    char rest[288], total_usd[32], mine_usd[32], fee_usd[32];
+    in_dollars(total, price, total_usd, sizeof(total_usd));
+    in_dollars(mine, price, mine_usd, sizeof(mine_usd));
+    in_dollars(total - mine, price, fee_usd, sizeof(fee_usd));
     if (total <= 0) {
         snprintf(rest, sizeof(rest), "%s", L("• The pool's work doesn't show where a block would go (\"Decode coinbase\" is off, or no work yet)",
                                              "• O trabalho da pool não mostra para onde iria um bloco (\"Decode coinbase\" desligado, ou ainda sem trabalho)"));
     } else if (mine <= 0) {
-        snprintf(rest, sizeof(rest), L("⚠ None of the %.4f BTC of a block would go to this address", "⚠ Nada dos %.4f BTC de um bloco iria para este endereço"), total);
+        snprintf(rest, sizeof(rest), L("⚠ None of the %.4f BTC%s of a block would go to this address", "⚠ Nada dos %.4f BTC%s de um bloco iria para este endereço"), total, total_usd);
     } else if (total - mine > 0) {
-        snprintf(rest, sizeof(rest), L("• A block now pays you %.4f BTC of %.4f BTC\n• Pool fee: %.4f BTC (%.1f%%)",
-                                       "• Um bloco paga-te agora %.4f BTC de %.4f BTC\n• Taxa da pool: %.4f BTC (%.1f%%)"),
-                 mine, total, total - mine, 100 * (total - mine) / total);
+        snprintf(rest, sizeof(rest), L("• A block now pays you %.4f BTC%s\n• The whole block: %.4f BTC%s\n• Pool fee: %.4f BTC%s, %.1f%%",
+                                       "• Um bloco paga-te agora %.4f BTC%s\n• O bloco inteiro: %.4f BTC%s\n• Taxa da pool: %.4f BTC%s, %.1f%%"),
+                 mine, mine_usd, total, total_usd, total - mine, fee_usd, 100 * (total - mine) / total);
     } else {
-        snprintf(rest, sizeof(rest), L("• A block now pays you all of it: %.4f BTC\n• No pool fee",
-                                       "• Um bloco paga-te agora tudo: %.4f BTC\n• Sem taxa da pool"), mine);
+        snprintf(rest, sizeof(rest), L("• A block now pays you all of it: %.4f BTC%s\n• No pool fee",
+                                       "• Um bloco paga-te agora tudo: %.4f BTC%s\n• Sem taxa da pool"), mine, mine_usd);
     }
-    say(L("💰 %s\n• Address: %s\n%s", "💰 %s\n• Endereço: %s\n%s"), my_name(), address[0] ? address : "?", rest);
+    char rate[64] = "";
+    if (price > 0) {
+        char one[32];
+        in_dollars(1, price, one, sizeof(one));
+        snprintf(rate, sizeof(rate), L("\n• 1 BTC is%s now", "\n• 1 BTC vale agora%s"), one);
+    }
+    say(L("💰 %s\n• Address: %s\n%s%s", "💰 %s\n• Endereço: %s\n%s%s"), my_name(), address[0] ? address : "?", rest, rate);
 }
 
 static void say_help(void)

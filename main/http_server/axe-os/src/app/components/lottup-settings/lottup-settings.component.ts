@@ -38,6 +38,7 @@ interface ILottupSettings {
     onPoolDown: boolean;
     onPayoutChange: boolean;
     onAutotune: boolean;
+    onRestart?: boolean;
     nearMiss: number;
   };
   schedule: {
