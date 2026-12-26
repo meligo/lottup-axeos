@@ -17,6 +17,7 @@ interface IInfo {
   blockFound: number;
   blockHeight?: number;
   coinbaseValueUserSatoshis?: number;
+  coinbaseValueTotalSatoshis?: number;
   totalUptimeSeconds?: number;
   totalHashes?: number;
   hostname?: string;
@@ -307,6 +308,16 @@ export class LotteryComponent implements OnDestroy {
 
   get rewardBtc(): number {
     return (this.info?.coinbaseValueUserSatoshis ?? 0) / 1e8;
+  }
+
+  /** Everything the block pays, before the pool takes its part. */
+  get totalBtc(): number {
+    return (this.info?.coinbaseValueTotalSatoshis ?? 0) / 1e8;
+  }
+
+  /** What the pool keeps: the part of the block that doesn't go to your address. */
+  get feeBtc(): number {
+    return this.rewardBtc > 0 ? Math.max(0, this.totalBtc - this.rewardBtc) : 0;
   }
 
   get bestVsNetwork(): number {

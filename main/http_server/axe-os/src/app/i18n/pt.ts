@@ -66,6 +66,12 @@ export const PT_TEXTS: Record<string, string> = {
   'Next difficulty change in about': 'Próxima mudança de dificuldade dentro de cerca de',
   'Loading from mempool.space...': 'A carregar do mempool.space...',
   'If you hit one': 'Se acertares num',
+  'The whole block': 'O bloco inteiro',
+  'Pool fee': 'Taxa da pool',
+  'You would get': 'Receberias',
+  'The pool takes its fee out of the block itself; the rest goes straight to your address.':
+    'A pool tira a taxa do próprio bloco; o resto vai diretamente para o teu endereço.',
+  'Show network info above to see these amounts in money.': 'Mostra a informação da rede, acima, para veres estes valores em dinheiro.',
   'The block reward right now is': 'A recompensa do bloco neste momento é de',
   ', all of it yours with a solo pool.': ', toda para ti numa pool solo.',
   "How close you've been": 'Quão perto já estiveste',

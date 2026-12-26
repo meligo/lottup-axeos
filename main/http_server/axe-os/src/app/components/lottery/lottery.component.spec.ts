@@ -72,6 +72,40 @@ describe('LotteryComponent', () => {
     expect(fixture.nativeElement.textContent).toContain('(368 € per year × 1,512 years) of electricity');
   });
 
+  it("shows the pool's fee and what is left for you", async () => {
+    start();
+    fixture.detectChanges();
+    await settle();
+    reply('/api/system/info', { ...own, coinbaseValueTotalSatoshis: 313376293, coinbaseValueUserSatoshis: 307108768 });
+    reply('/api/system/scoreboard', []);
+    fixture.detectChanges();
+    const c = fixture.componentInstance;
+    const text = () => fixture.nativeElement.textContent.replace(/\s+/g, '');
+    expect(text()).toContain('Thewholeblock3.1338BTC');
+    expect(text()).toContain('Poolfee0.0627BTC2%');
+    expect(text()).toContain('Youwouldget3.0711BTC');
+    expect(text()).toContain('toseetheseamountsinmoney');
+    expect(text()).not.toContain('allofityours');
+
+    c.networkInfo = true;
+    c.prices = { EUR: 50000 };
+    fixture.detectChanges();
+    expect(text()).toContain(`2%·${c.fiatMoney(0.06267525 * 50000)}`.replace(/\s+/g, ''));
+    expect(text()).toContain(`3.0711BTC${c.fiatMoney(3.07108768 * 50000)}`.replace(/\s+/g, ''));
+    expect(text()).not.toContain('toseetheseamountsinmoney');
+  });
+
+  it('says the whole block is yours when the pool takes nothing', async () => {
+    start();
+    fixture.detectChanges();
+    await settle();
+    reply('/api/system/info', { ...own, coinbaseValueTotalSatoshis: 313376293, coinbaseValueUserSatoshis: 313376293 });
+    reply('/api/system/scoreboard', []);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain('all of it yours');
+    expect(fixture.nativeElement.textContent).not.toContain('Pool fee');
+  });
+
   it('adds up the swarm and can switch to this miner', async () => {
     start([{ connectionAddress: '10.0.0.2' }, { connectionAddress: '10.0.0.3', hostname: 'old', bestDiff: 7e9 }, { connectionAddress: '10.0.0.4' }]);
     fixture.detectChanges();

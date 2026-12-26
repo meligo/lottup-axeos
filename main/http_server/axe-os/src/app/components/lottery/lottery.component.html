@@ -252,11 +252,35 @@
         } @else if (payout?.state === 'fail') {
           <p class="mt-2 text-sm text-red-500"><i class="pi pi-exclamation-triangle"></i> Payout check: {{ payout?.detail }}! See Lottup settings.</p>
         }
-        <p class="mt-2">
-          The block reward right now is
-          <span class="text-primary font-medium">{{ rewardBtc | lottupNumber: '1.2-4' }} BTC</span>,
-          all of it yours with a solo pool.
-        </p>
+        @if (feeBtc > 0) {
+          <div class="grid grid-cols-3 gap-4 mt-2">
+            <div class="lt-stat">
+              <div class="lt-stat-label">The whole block</div>
+              <div class="lt-stat-value">{{ totalBtc | lottupNumber: '1.2-4' }} BTC</div>
+              @if (btcPrice) { <div class="text-secondary text-sm">{{ fiatMoney(totalBtc * btcPrice) }}</div> }
+            </div>
+            <div class="lt-stat">
+              <div class="lt-stat-label">Pool fee</div>
+              <div class="lt-stat-value">{{ feeBtc | lottupNumber: '1.2-4' }} BTC</div>
+              <div class="text-secondary text-sm">{{ feeBtc / totalBtc * 100 | lottupNumber: '1.0-2' }}%@if (btcPrice) { · {{ fiatMoney(feeBtc * btcPrice) }} }</div>
+            </div>
+            <div class="lt-stat">
+              <div class="lt-stat-label">You would get</div>
+              <div class="lt-stat-value text-primary">{{ rewardBtc | lottupNumber: '1.2-4' }} BTC</div>
+              @if (btcPrice) { <div class="text-secondary text-sm">{{ fiatMoney(rewardBtc * btcPrice) }}</div> }
+            </div>
+          </div>
+          <p class="text-secondary text-sm mt-2">
+            The pool takes its fee out of the block itself; the rest goes straight to your address.
+            @if (!btcPrice) { <span>Show network info above to see these amounts in money.</span> }
+          </p>
+        } @else {
+          <p class="mt-2">
+            The block reward right now is
+            <span class="text-primary font-medium">{{ rewardBtc | lottupNumber: '1.2-4' }} BTC</span>,
+            all of it yours with a solo pool.
+          </p>
+        }
       </div>
       <div>
         <h3>How close you've been</h3>
