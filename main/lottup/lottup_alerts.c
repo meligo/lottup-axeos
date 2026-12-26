@@ -33,6 +33,7 @@ static const char * TAG = "lottup_alerts";
 #define KEY_NTFY        "al_ntfy"
 #define KEY_TG_TOKEN    "al_tg_token"
 #define KEY_TG_CHAT     "al_tg_chat"
+#define KEY_LANGUAGE    "al_lang"       // "pt" or anything else for English
 #define KEY_ON_BLOCK    "al_block"
 #define KEY_ON_BEST     "al_best"
 #define KEY_SHARE_DIFF  "al_share_diff"
@@ -368,6 +369,8 @@ void lottup_alerts_settings_json(cJSON * root)
     cJSON_AddStringToObject(a, "telegramToken", has_token ? MASKED : "");
     lottup_config_get_str(KEY_TG_CHAT, buf, sizeof(buf), "");
     cJSON_AddStringToObject(a, "telegramChatId", buf);
+    lottup_config_get_str(KEY_LANGUAGE, buf, sizeof(buf), "en");
+    cJSON_AddStringToObject(a, "language", strcmp(buf, "pt") == 0 ? "pt" : "en");
     cJSON_AddBoolToObject(a, "telegramCommands", lottup_config_get_bool(LOTTUP_KEY_TG_COMMANDS, false));
     cJSON_AddBoolToObject(a, "onBlock", lottup_config_get_bool(KEY_ON_BLOCK, true));
     cJSON_AddBoolToObject(a, "onBestShare", lottup_config_get_bool(KEY_ON_BEST, true));
@@ -408,6 +411,8 @@ void lottup_alerts_apply_json(cJSON * root)
     apply_str(a, "telegramToken", KEY_TG_TOKEN, 96);
     apply_str(a, "telegramChatId", KEY_TG_CHAT, 32);
     apply_bool(a, "telegramCommands", LOTTUP_KEY_TG_COMMANDS);
+    cJSON * language = cJSON_GetObjectItem(a, "language");
+    if (cJSON_IsString(language)) lottup_config_set_str(KEY_LANGUAGE, strcmp(language->valuestring, "pt") == 0 ? "pt" : "en");
     apply_bool(a, "onBlock", KEY_ON_BLOCK);
     apply_bool(a, "onBestShare", KEY_ON_BEST);
     apply_bool(a, "onOverheat", KEY_ON_HOT);
@@ -423,6 +428,13 @@ void lottup_alerts_apply_json(cJSON * root)
 void lottup_alerts_get_telegram_token(char * buf, size_t len)
 {
     lottup_config_get_str(KEY_TG_TOKEN, buf, len, "");
+}
+
+bool lottup_alerts_portuguese(void)
+{
+    char language[4];
+    lottup_config_get_str(KEY_LANGUAGE, language, sizeof(language), "en");
+    return strcmp(language, "pt") == 0;
 }
 
 void lottup_alerts_get_telegram_chat(char * buf, size_t len)

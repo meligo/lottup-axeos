@@ -30,6 +30,7 @@ interface ILottupSettings {
     telegramToken: string;
     telegramChatId: string;
     telegramCommands?: boolean;
+    language?: string;
     onBlock: boolean;
     onBestShare: boolean;
     shareDiff: number;

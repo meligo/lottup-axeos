@@ -71,6 +71,9 @@ static void say(const char * format, ...)
     lottup_alerts_telegram_text(text);
 }
 
+// The same sentence in the language chosen for Telegram
+#define L(english, portuguese) (lottup_alerts_portuguese() ? (portuguese) : (english))
+
 static const char * my_name(void)
 {
     const char * name = GLOBAL_STATE->SYSTEM_MODULE.mdns_hostname;
@@ -106,47 +109,51 @@ static void say_status(void)
     format_hashrate(sys->hashrate_10m > 0 ? sys->hashrate_10m : sys->current_hashrate, hashrate, sizeof(hashrate));
     format_uptime(uptime, sizeof(uptime));
 
-    const char * state = sys->hardware_fault ? "\n⚠ Hardware fault"
-                       : sys->overheat_mode ? "\n⚠ Overheated"
-                       : sys->mining_paused ? "\n⏸ Mining is paused"
-                       : sys->pools_unavailable ? "\n⚠ No pool can be reached"
-                       : sys->is_using_fallback ? "\n⚠ On the fallback pool"
+    const char * state = sys->hardware_fault ? L("\n⚠ Hardware fault", "\n⚠ Falha de hardware")
+                       : sys->overheat_mode ? L("\n⚠ Overheated", "\n⚠ Sobreaquecido")
+                       : sys->mining_paused ? L("\n⏸ Mining is paused", "\n⏸ A mineração está em pausa")
+                       : sys->pools_unavailable ? L("\n⚠ No pool can be reached", "\n⚠ Nenhuma pool acessível")
+                       : sys->is_using_fallback ? L("\n⚠ On the fallback pool", "\n⚠ Na pool de reserva")
                        : "";
     const PoolConfig * pool = current_pool();
-    say("⛏ %s\n"
-        "• %s\n"
-        "• %.0f °C, %.1f W\n"
-        "• Running for %s\n"
-        "• Pool: %s%s",
+    say(L("⛏ %s\n• %s\n• %.0f °C, %.1f W\n• Running for %s\n• Pool: %s%s",
+          "⛏ %s\n• %s\n• %.0f °C, %.1f W\n• A funcionar há %s\n• Pool: %s%s"),
         my_name(), hashrate, power->chip_temp_avg, power->power, uptime,
-        pool && pool->url ? pool->url : "none", state);
+        pool && pool->url ? pool->url : L("none", "nenhuma"), state);
 }
 
 static void say_best(void)
 {
     SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
-    say("🏆 %s\n• Best share ever: %s\n• Since the last restart: %s%s",
+    say(L("🏆 %s\n• Best share ever: %s\n• Since the last restart: %s%s",
+          "🏆 %s\n• Melhor share de sempre: %s\n• Desde o último reinício: %s%s"),
         my_name(), sys->best_diff_string, sys->best_session_diff_string,
-        sys->block_found > 0 ? "\n🎉 It has found a block!" : "");
+        sys->block_found > 0 ? L("\n🎉 It has found a block!", "\n🎉 Encontrou um bloco!") : "");
 }
 
 static void say_pool(void)
 {
     SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
     const PoolConfig * pool = current_pool();
-    say("🏊 %s\n• %s:%u (%s)\n• Shares: %llu accepted, %llu rejected",
-        my_name(), pool && pool->url ? pool->url : "none", pool ? pool->port : 0,
-        sys->is_using_fallback ? "fallback pool" : "main pool",
+    say(L("🏊 %s\n• %s:%u (%s)\n• Shares: %llu accepted, %llu rejected",
+          "🏊 %s\n• %s:%u (%s)\n• Shares: %llu aceites, %llu rejeitadas"),
+        my_name(), pool && pool->url ? pool->url : L("none", "nenhuma"), pool ? pool->port : 0,
+        sys->is_using_fallback ? L("fallback pool", "pool de reserva") : L("main pool", "pool principal"),
         (unsigned long long) sys->shares_accepted, (unsigned long long) sys->shares_rejected);
 }
 
 static void say_help(void)
 {
-    say("⛏ %s listens to:\n"
-        "/status, /best, /pool, /summary, /version\n"
-        "/pause, /resume, /restart\n"
-        "Add a miner's name to ask one miner: /status %s\n"
-        "The last three need a name or \"all\": /restart %s",
+    say(L("⛏ %s listens to:\n"
+          "/status, /best, /pool, /summary, /version\n"
+          "/pause, /resume, /restart\n"
+          "Add a miner's name to ask one miner: /status %s\n"
+          "The last three need a name or \"all\": /restart %s",
+          "⛏ %s responde a:\n"
+          "/estado, /melhor, /pool, /resumo, /versao\n"
+          "/pausar, /retomar, /reiniciar\n"
+          "Junta o nome de um minerador para perguntar só a esse: /estado %s\n"
+          "Os três últimos precisam de um nome ou de \"todos\": /reiniciar %s"),
         my_name(), my_name(), my_name());
 }
 
@@ -155,13 +162,24 @@ static void handle(const char * text)
     char command[16], target[40];
     if (!lottup_telegram_parse(text, command, sizeof(command), target, sizeof(target))) return;
 
-    bool all = strcasecmp(target, "all") == 0;
+    // The Portuguese names mean the same; the answer says what was typed
+    static const char * const same[][2] = {
+        { "estado", "status" }, { "melhor", "best" }, { "resumo", "summary" }, { "versao", "version" }, { "ajuda", "help" },
+        { "pausar", "pause" }, { "retomar", "resume" }, { "reiniciar", "restart" },
+    };
+    char typed[16];
+    strlcpy(typed, command, sizeof(typed));
+    for (size_t i = 0; i < sizeof(same) / sizeof(same[0]); i++) {
+        if (!strcmp(command, same[i][0])) strlcpy(command, same[i][1], sizeof(command));
+    }
+
+    bool all = strcasecmp(target, "all") == 0 || strcasecmp(target, "todos") == 0;
     if (target[0] && !all && strcasecmp(target, my_name()) != 0) return;   // for another miner
 
     SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
     bool changes = !strcmp(command, "pause") || !strcmp(command, "resume") || !strcmp(command, "restart");
     if (changes && !target[0]) {
-        say("%s: which miner? /%s %s, or /%s all", my_name(), command, my_name(), command);
+        say(L("%s: which miner? /%s %s, or /%s all", "%s: qual minerador? /%s %s, ou /%s todos"), my_name(), typed, my_name(), typed);
         return;
     }
 
@@ -173,19 +191,19 @@ static void handle(const char * text)
     } else if (!strcmp(command, "pool")) {
         say_pool();
     } else if (!strcmp(command, "summary")) {
-        if (!lottup_summary_send_now()) say("%s: the clock isn't set yet, try again in a minute", my_name());
+        if (!lottup_summary_send_now()) say(L("%s: the clock isn't set yet, try again in a minute", "%s: o relógio ainda não está certo, tenta daqui a um minuto"), my_name());
     } else if (!strcmp(command, "version")) {
-        say("%s runs %s", my_name(), sys->version ? sys->version : "an unknown version");
+        say(L("%s runs %s", "%s corre a versão %s"), my_name(), sys->version ? sys->version : "?");
     } else if (!strcmp(command, "help") || !strcmp(command, "start")) {
         say_help();
     } else if (!strcmp(command, "pause")) {
         sys->mining_paused = true;
-        say("⏸ %s: mining is paused. /resume %s starts it again.", my_name(), my_name());
+        say(L("⏸ %s: mining is paused. /resume %s starts it again.", "⏸ %s: mineração em pausa. /retomar %s volta a ligá-la."), my_name(), my_name());
     } else if (!strcmp(command, "resume")) {
         sys->mining_paused = false;
-        say("▶ %s: mining again.", my_name());
+        say(L("▶ %s: mining again.", "▶ %s: a minerar outra vez."), my_name());
     } else if (!strcmp(command, "restart")) {
-        say("🔄 %s: restarting now.", my_name());
+        say(L("🔄 %s: restarting now.", "🔄 %s: a reiniciar agora."), my_name());
         vTaskDelay(pdMS_TO_TICKS(1000));
         esp_restart();
     }

@@ -304,9 +304,11 @@ export const PT_TEXTS: Record<string, string> = {
   'ntfy address': 'Endereço ntfy',
   'Telegram bot token': 'Token do bot do Telegram',
   'Telegram chat ID': 'ID da conversa do Telegram',
+  'Language of the answers': 'Língua das respostas',
+  'For these answers and the daily summary. The other alerts are in English.': 'Para estas respostas e para o resumo diário. Os outros alertas são em inglês.',
   'Answer commands typed in the Telegram chat': 'Responder a comandos escritos na conversa do Telegram',
   'Type /help in the chat to see them: /status, /best, /pool, /summary, /pause, /resume and /restart. Every miner with this switched on answers for itself. Add a miner\'s name to ask only that one (/status Bitaxe1); commands that change something need a name or "all". Send one command at a time: the miners look every 10 to 15 seconds, and only at the newest message of the chat above.':
-    'Escreve /help na conversa para os veres: /status, /best, /pool, /summary, /pause, /resume e /restart. Cada minerador com isto ligado responde por si. Junta o nome de um minerador para perguntar só a esse (/status Bitaxe1); os comandos que mudam alguma coisa precisam de um nome ou de "all". Envia um comando de cada vez: os mineradores olham a cada 10 a 15 segundos, e só para a mensagem mais recente da conversa acima.',
+    'Escreve /ajuda na conversa para os veres: /estado, /melhor, /pool, /resumo, /pausar, /retomar e /reiniciar. Cada minerador com isto ligado responde por si. Junta o nome de um minerador para perguntar só a esse (/estado Bitaxe1); os comandos que mudam alguma coisa precisam de um nome ou de "todos". Envia um comando de cada vez: os mineradores olham a cada 10 a 15 segundos, e só para a mensagem mais recente da conversa acima.',
   'Tell me when': 'Avisa-me quando',
   'A block is found': 'For encontrado um bloco',
   "There's a new best share ever": 'Houver um novo melhor share de sempre',
