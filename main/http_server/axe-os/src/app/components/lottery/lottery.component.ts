@@ -18,6 +18,7 @@ interface IInfo {
   blockHeight?: number;
   coinbaseValueUserSatoshis?: number;
   coinbaseValueTotalSatoshis?: number;
+  isUsingFallbackStratum?: number;
   totalUptimeSeconds?: number;
   totalHashes?: number;
   hostname?: string;

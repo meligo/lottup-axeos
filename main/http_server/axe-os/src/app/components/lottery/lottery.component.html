@@ -273,6 +273,7 @@
           <p class="text-secondary text-sm mt-2">
             The pool takes its fee out of the block itself; the rest goes straight to your address.
             @if (!btcPrice) { <span>Show network info above to see these amounts in money.</span> }
+            @if (info?.isUsingFallbackStratum) { <span>The miner is on its fallback pool right now, so this is that pool's fee.</span> }
           </p>
         } @else {
           <p class="mt-2">

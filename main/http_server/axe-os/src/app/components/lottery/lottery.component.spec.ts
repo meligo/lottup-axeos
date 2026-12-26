@@ -87,6 +87,11 @@ describe('LotteryComponent', () => {
     expect(text()).toContain('toseetheseamountsinmoney');
     expect(text()).not.toContain('allofityours');
 
+    expect(text()).not.toContain('fallbackpool');
+    c.info = { ...c.info!, isUsingFallbackStratum: 1 };
+    fixture.detectChanges();
+    expect(text()).toContain("sothisisthatpool'sfee");
+
     c.networkInfo = true;
     c.prices = { EUR: 50000 };
     fixture.detectChanges();
