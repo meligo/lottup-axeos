@@ -192,9 +192,7 @@ static void say_payout(void)
     }
     char rate[96] = "";
     if (price > 0) {
-        char one[40];
-        in_dollars(1, price, one, sizeof(one));
-        snprintf(rate, sizeof(rate), L("\n• 1 BTC is%s now", "\n• 1 BTC vale agora%s"), one);
+        snprintf(rate, sizeof(rate), L("\n• At $%.0f for 1 BTC", "\n• A $%.0f por 1 BTC"), price);
     }
     say(L("💰 %s\n• Address: %s\n%s%s", "💰 %s\n• Endereço: %s\n%s%s"), my_name(), address[0] ? address : "?", rest, rate);
 }
@@ -368,7 +366,9 @@ static void telegram_task(void * arg)
         const cJSON * id = cJSON_GetObjectItem(update, "update_id");
         if (cJSON_IsNumber(id) && id->valuedouble != last_id) {
             last_id = id->valuedouble;
+            // A group or private chat sends "message", a channel "channel_post"
             const cJSON * message = cJSON_GetObjectItem(update, "message");
+            if (!message) message = cJSON_GetObjectItem(update, "channel_post");
             const cJSON * text = cJSON_GetObjectItem(message, "text");
             const cJSON * date = cJSON_GetObjectItem(message, "date");
             time_t now = time(NULL);
