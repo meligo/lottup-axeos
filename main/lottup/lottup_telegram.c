@@ -258,9 +258,9 @@ static void handle(const char * text)
     char command[16], target[40];
     if (!lottup_telegram_parse(text, command, sizeof(command), target, sizeof(target))) return;
 
-    // The Portuguese names mean the same; the answer says what was typed
+    // Other names for the same command; the answer says what was typed
     static const char * const same[][2] = {
-        { "estado", "status" }, { "pagamento", "payout" }, { "melhor", "best" }, { "resumo", "summary" }, { "versao", "version" }, { "ajuda", "help" },
+        { "estado", "status" }, { "pagamento", "payout" }, { "melhor", "best" }, { "resumo", "summary" }, { "daily", "summary" }, { "diario", "summary" }, { "versao", "version" }, { "ajuda", "help" },
         { "pausar", "pause" }, { "retomar", "resume" }, { "reiniciar", "restart" },
     };
     char typed[16];
