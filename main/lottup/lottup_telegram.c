@@ -213,6 +213,52 @@ static void say_help(void)
         my_name(), my_name(), my_name());
 }
 
+static esp_err_t on_http(esp_http_client_event_t * event)
+{
+    if (event->event_id == HTTP_EVENT_ON_DATA) {
+        int room = (int) sizeof(response) - 1 - response_len;
+        int n = event->data_len < room ? event->data_len : room;
+        if (n > 0) {
+            memcpy(response + response_len, event->data, n);
+            response_len += n;
+            response[response_len] = '\0';
+        }
+    }
+    return ESP_OK;
+}
+
+// True when the bot's command list is empty or already ours. A list that
+// something else gave the bot is never replaced.
+static bool list_is_ours(const char * token)
+{
+    char url[160];
+    snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/getMyCommands", token);
+    esp_http_client_config_t config = {
+        .url = url,
+        .timeout_ms = 10000,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .event_handler = on_http,
+    };
+    esp_http_client_handle_t asking = esp_http_client_init(&config);
+    if (!asking) return false;
+    response_len = 0;
+    response[0] = '\0';
+    bool answered = esp_http_client_perform(asking) == ESP_OK && esp_http_client_get_status_code(asking) == 200;
+    esp_http_client_cleanup(asking);
+    if (!answered) return false;
+
+    cJSON * root = cJSON_Parse(response);
+    const cJSON * list = cJSON_GetObjectItem(root, "result");
+    bool ours = cJSON_IsArray(list) && cJSON_GetArraySize(list) == 0;
+    const cJSON * item;
+    cJSON_ArrayForEach(item, list) {
+        const cJSON * name = cJSON_GetObjectItem(item, "command");
+        if (cJSON_IsString(name) && (!strcmp(name->valuestring, "payout") || !strcmp(name->valuestring, "pagamento"))) ours = true;
+    }
+    cJSON_Delete(root);
+    return ours;
+}
+
 // Tells Telegram which commands exist, so its apps list them after typing "/"
 // (in a private chat with the bot or in a group; channels never show the list)
 static bool register_commands(void)
@@ -260,7 +306,7 @@ static void handle(const char * text)
 
     // Other names for the same command; the answer says what was typed
     static const char * const same[][2] = {
-        { "estado", "status" }, { "pagamento", "payout" }, { "melhor", "best" }, { "resumo", "summary" }, { "daily", "summary" }, { "diario", "summary" }, { "versao", "version" }, { "ajuda", "help" },
+        { "estado", "status" }, { "pagamento", "payout" }, { "melhor", "best" }, { "resumo", "summary" }, { "versao", "version" }, { "ajuda", "help" },
         { "pausar", "pause" }, { "retomar", "resume" }, { "reiniciar", "restart" },
     };
     char typed[16];
@@ -311,20 +357,6 @@ static void handle(const char * text)
 // ---------------------------------------------------------------------------
 // Asking Telegram for the newest message
 // ---------------------------------------------------------------------------
-
-static esp_err_t on_http(esp_http_client_event_t * event)
-{
-    if (event->event_id == HTTP_EVENT_ON_DATA) {
-        int room = (int) sizeof(response) - 1 - response_len;
-        int n = event->data_len < room ? event->data_len : room;
-        if (n > 0) {
-            memcpy(response + response_len, event->data, n);
-            response_len += n;
-            response[response_len] = '\0';
-        }
-    }
-    return ESP_OK;
-}
 
 static void drop_client(void)
 {
@@ -423,7 +455,14 @@ static void telegram_task(void * arg)
         cJSON_Delete(root);
 
         int language = lottup_alerts_portuguese();
-        if (registered != language && register_commands()) registered = language;
+        if (registered != language) {
+            if (!list_is_ours(token)) {
+                ESP_LOGW(TAG, "This bot has commands of its own, so its list is left alone. Give the miners a bot of their own.");
+                registered = language;
+            } else if (register_commands()) {
+                registered = language;
+            }
+        }
     }
 }
 
