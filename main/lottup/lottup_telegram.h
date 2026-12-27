@@ -11,7 +11,7 @@ typedef struct GlobalState GlobalState;
 //
 // There is no server between the miners and Telegram, and all miners of one
 // home share one bot. So every miner looks at the newest message of the chat
-// every ten seconds or so, without taking it away from the others, and answers
+// every fifteen seconds or so, without taking it away from the others, and answers
 // for itself. A command that changes something needs the miner's name or "all".
 
 #define LOTTUP_KEY_TG_COMMANDS "al_tg_cmds"

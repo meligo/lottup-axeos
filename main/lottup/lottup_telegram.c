@@ -26,14 +26,12 @@
 
 static const char * TAG = "lottup_telegram";
 
-#define POLL_MS         10000   // plus up to 5 s, so the miners of a home don't all ask at once
+#define POLL_MS         12000   // plus up to 6 s, so the miners of a home don't all ask at once
 #define BACK_OFF_MS     30000   // after Telegram refused or didn't answer
 #define FRESH_S         120     // older messages are never acted on
 
 static GlobalState * GLOBAL_STATE;
 
-static esp_http_client_handle_t client;
-static char client_token[96];
 static char response[3072];
 static int response_len;
 
@@ -358,40 +356,30 @@ static void handle(const char * text)
 // Asking Telegram for the newest message
 // ---------------------------------------------------------------------------
 
-static void drop_client(void)
-{
-    if (client) esp_http_client_cleanup(client);
-    client = NULL;
-}
-
 // The newest update, or NULL. offset=-1 asks for the last one only and leaves
-// it there for the other miners; one connection is kept open between calls.
+// it there for the other miners. The connection is closed again right away:
+// keeping it open costs internal memory that answering needs.
 static cJSON * newest_update(const char * token, int * status)
 {
     *status = 0;
-    if (client && strcmp(token, client_token) != 0) drop_client();
-    if (!client) {
-        char url[192];
-        snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/getUpdates?offset=-1&limit=1&timeout=0", token);
-        esp_http_client_config_t config = {
-            .url = url,
-            .timeout_ms = 10000,
-            .crt_bundle_attach = esp_crt_bundle_attach,
-            .event_handler = on_http,
-            .keep_alive_enable = true,
-        };
-        client = esp_http_client_init(&config);
-        if (!client) return NULL;
-        strlcpy(client_token, token, sizeof(client_token));
-    }
+    char url[192];
+    snprintf(url, sizeof(url), "https://api.telegram.org/bot%s/getUpdates?offset=-1&limit=1&timeout=0", token);
+    esp_http_client_config_t config = {
+        .url = url,
+        .timeout_ms = 10000,
+        .crt_bundle_attach = esp_crt_bundle_attach,
+        .event_handler = on_http,
+    };
+    esp_http_client_handle_t client = esp_http_client_init(&config);
+    if (!client) return NULL;
 
     response_len = 0;
     response[0] = '\0';
     esp_err_t err = esp_http_client_perform(client);
     if (err == ESP_OK) *status = esp_http_client_get_status_code(client);
+    esp_http_client_cleanup(client);
     if (err != ESP_OK || *status != 200) {
         ESP_LOGW(TAG, "Telegram didn't answer the question for new messages (%s, HTTP %d)", esp_err_to_name(err), *status);
-        drop_client();
         return NULL;
     }
     return cJSON_Parse(response);
@@ -413,7 +401,6 @@ static bool from_my_chat(const cJSON * message, const char * chat)
 static void telegram_task(void * arg)
 {
     double last_id = -1;
-    bool primed = false;    // the message that was newest when we started is never acted on
     int registered = -1;    // the language the command list was last sent in
 
     while (1) {
@@ -424,8 +411,6 @@ static void telegram_task(void * arg)
         lottup_alerts_get_telegram_chat(chat, sizeof(chat));
         if (!lottup_config_get_bool(LOTTUP_KEY_TG_COMMANDS, false) || !token[0] || !chat[0]
             || !GLOBAL_STATE->SYSTEM_MODULE.is_connected) {
-            drop_client();
-            primed = false;
             continue;
         }
 
@@ -445,13 +430,16 @@ static void telegram_task(void * arg)
             if (!message) message = cJSON_GetObjectItem(update, "channel_post");
             const cJSON * text = cJSON_GetObjectItem(message, "text");
             const cJSON * date = cJSON_GetObjectItem(message, "date");
+            // Only what was sent since this miner started and in the last two
+            // minutes: a /restart from before the restart must not come back
             time_t now = time(NULL);
-            bool fresh = !cJSON_IsNumber(date) || now < 1600000000 || now - (time_t) date->valuedouble <= FRESH_S;
-            if (primed && fresh && cJSON_IsString(text) && from_my_chat(message, chat)) {
+            time_t started = now - (time_t) (esp_timer_get_time() / 1000000);
+            time_t sent = cJSON_IsNumber(date) ? (time_t) date->valuedouble : 0;
+            bool fresh = now > 1600000000 && sent >= started && now - sent <= FRESH_S;
+            if (fresh && cJSON_IsString(text) && from_my_chat(message, chat)) {
                 handle(text->valuestring);
             }
         }
-        primed = true;
         cJSON_Delete(root);
 
         int language = lottup_alerts_portuguese();
