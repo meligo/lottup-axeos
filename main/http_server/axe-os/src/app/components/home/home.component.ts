@@ -57,6 +57,9 @@ const HIDDEN_WIDGETS_KEY = 'DASHBOARD_HIDDEN_WIDGETS';
 const DEFAULT_CELL_HEIGHT = 40;
 const DEFAULT_HIDDEN_SENSORS = new Set(['hashrate_1m', 'hashrate_10m', 'hashrate_1h', 'vrTemp', 'none']);
 
+// Lottup AxeOS: J/TH the chip's maker states for the miner each chip was made for.
+const NOMINAL_EFFICIENCY: Record<string, number> = { BM1397: 40, BM1366: 21.5, BM1368: 17.5, BM1370: 15 };
+
 const WIDGET_DEFAULTS: WidgetDef[] = [
   { id: 'hashrate',    label: 'Hashrate',            x: 0, y: 0,   w: 3,  h: 5,  minW: 2, minH: 3 },
   { id: 'efficiency',  label: 'Efficiency',          x: 3, y: 0,   w: 3,  h: 5,  minW: 2, minH: 3 },
@@ -286,6 +289,11 @@ export class HomeComponent implements OnInit, OnDestroy {
     while (this.errorSamples.length && now - this.errorSamples[0].t > 300_000) this.errorSamples.shift();
     const mean = this.errorSamples.reduce((a, s) => a + s.v, 0) / this.errorSamples.length;
     this.rating = this.performance(info, mean, this.rating);
+  }
+
+  /** The fixed J/TH figure for this miner's chip type, undefined for a chip that isn't in the table. */
+  nominalEfficiency(info: ISystemInfo): number | undefined {
+    return NOMINAL_EFFICIENCY[info.ASICModel];
   }
 
   get hasPrices(): boolean {

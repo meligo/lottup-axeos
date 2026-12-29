@@ -117,7 +117,13 @@
       <div class="grid-stack-item-content">
         <div class="card">
           <div class="flex flex-col justify-between">
-            <span class="block text-lg font-medium mb-4">Efficiency</span>
+            <div class="flex items-center justify-between mb-4">
+              <span class="block text-lg font-medium">Efficiency</span>
+              @if (nominalEfficiency(info); as nominal) {
+                <span class="text-sm text-secondary whitespace-nowrap" data-testid="nominal-efficiency"
+                  title="What the chip's maker states for this chip type."><span>Nominal</span> {{nominal | lottupNumber: '1.0-1'}} J/Th</span>
+              }
+            </div>
 
             @if (!info.power_fault) {
               <div class="flex items-center justify-between gap-2 mb-4">

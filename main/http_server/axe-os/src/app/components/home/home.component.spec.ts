@@ -246,6 +246,15 @@ describe('HomeComponent', () => {
     expect(component.rating).toBe('medium');
   });
 
+  it('knows the nominal efficiency of each chip type', () => {
+    const of = (model: string) => component.nominalEfficiency({ ...mockSystemInfo, ASICModel: model } as any);
+    expect(of('BM1370')).toBe(15);
+    expect(of('BM1368')).toBe(17.5);
+    expect(of('BM1366')).toBe(21.5);
+    expect(of('BM1397')).toBe(40);
+    expect(of('BM9999')).toBeUndefined();
+  });
+
   it('shows no electricity cost until a price is set', () => {
     expect(component.hasPrices).toBeFalse();
     expect(component.electricityCost(100, 1)).toBe('');
