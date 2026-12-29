@@ -71,7 +71,7 @@ export const PT_TEXTS: Record<string, string> = {
   'You would get': 'Receberias',
   'The pool takes its fee out of the block itself; the rest goes straight to your address.':
     'A pool tira a taxa do próprio bloco; o resto vai diretamente para o teu endereço.',
-  "The miner is on its fallback pool right now, so this is that pool's fee.": 'O minerador está agora na pool de reserva, por isso esta é a taxa dessa pool.',
+  "The miner is on its fallback pool right now, so this is that pool's fee.": 'O mineiro está agora na pool de reserva, por isso esta é a taxa dessa pool.',
   'Show network info above to see these amounts in money.': 'Mostra a informação da rede, acima, para veres estes valores em dinheiro.',
   'The block reward right now is': 'A recompensa do bloco neste momento é de',
   ', all of it yours with a solo pool.': ', toda para ti numa pool solo.',
