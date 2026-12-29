@@ -7,7 +7,7 @@ import { LiveDataService } from 'src/app/services/live-data.service';
 // Lottup AxeOS: how each ASIC is doing, averaged over the last minute,
 // for this miner and for the other miners the Swarm page knows.
 
-type State = 'good' | 'errors' | 'low' | 'off';
+type State = 'good' | 'some' | 'errors' | 'low' | 'off';
 
 export interface IChip {
   hashrate: number;   // GH/s
@@ -25,7 +25,7 @@ interface ISample {
 const AVERAGE_MS = 60000;
 const LOW_PERCENT = 75;
 const OFF_PERCENT = 5;
-const HIGH_ERROR = 5;
+const DEFAULT_ERROR_TARGET = 3;   // %, what autotune aims for unless the owner chose otherwise
 const SWARM_DATA = 'SWARM_DATA';   // written by the Swarm page
 const OTHERS_EVERY_MS = 5000;
 
@@ -35,6 +35,8 @@ export class MinerChips {
   public chips: IChip[] = [];
   public expected = 0;
   public unreachable = false;
+  /** The miner's own error target in %: errors up to it are good, over twice it are many. */
+  public errorTarget = DEFAULT_ERROR_TARGET;
 
   private samples: ISample[] = [];
   private frequency?: number;
@@ -63,7 +65,8 @@ export class MinerChips {
       const hashrate = mean(s => s.chips[i].total);
       const error = hashrate > 0 ? mean(s => s.chips[i].error) / hashrate * 100 : 0;
       const percent = this.expected > 0 ? hashrate / this.expected * 100 : 0;
-      const state: State = percent < OFF_PERCENT ? 'off' : percent < LOW_PERCENT ? 'low' : error > HIGH_ERROR ? 'errors' : 'good';
+      const state: State = percent < OFF_PERCENT ? 'off' : percent < LOW_PERCENT ? 'low'
+        : error > this.errorTarget * 2 ? 'errors' : error > this.errorTarget ? 'some' : 'good';
       return { hashrate, percent, error, state, domains: (asic.domains ?? []).map((_, d) => mean(s => s.chips[i].domains[d] ?? 0)) };
     });
   }
@@ -89,10 +92,10 @@ export class ChipsComponent implements OnDestroy {
   public miners: MinerChips[] = [new MinerChips('')];
 
   public readonly labels: Record<State, string> = {
-    good: 'Good', errors: 'Many errors', low: 'Low hashrate', off: 'Not hashing',
+    good: 'Good', some: 'Some errors', errors: 'Many errors', low: 'Low hashrate', off: 'Not hashing',
   };
   public readonly colors: Record<State, string> = {
-    good: '#22c55e', errors: '#f59e0b', low: '#f59e0b', off: '#ef4444',
+    good: '#22c55e', some: '#f59e0b', errors: '#ef4444', low: '#f59e0b', off: '#ef4444',
   };
 
   private destroy$ = new Subject<void>();
@@ -102,6 +105,13 @@ export class ChipsComponent implements OnDestroy {
 
     const others = this.swarmMiners();
     this.miners.push(...others);
+    // Each miner is judged against its own error target
+    for (const miner of this.miners) {
+      http.get<any>(`${miner.url}/api/autotune`).pipe(timeout(4000), catchError(() => of(undefined)), takeUntil(this.destroy$)).subscribe(status => {
+        const target = Number(status?.keepTuned?.errorTarget);
+        if (target >= 0.5 && target <= 10) miner.errorTarget = target;
+      });
+    }
     if (others.length) {
       timer(0, OTHERS_EVERY_MS).pipe(
         exhaustMap(() => forkJoin(others.map(m =>

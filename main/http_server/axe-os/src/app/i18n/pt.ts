@@ -203,6 +203,7 @@ export const PT_TEXTS: Record<string, string> = {
   'Settings now': 'Definições atuais',
   'Good': 'Bom',
   'Many errors': 'Muitos erros',
+  'Some errors': 'Alguns erros',
   'Low hashrate': 'Hashrate baixo',
   'Not hashing': 'Parado',
   "The small bars are the hashing domains inside each chip, in GH/s. The chips don't report their own temperature: the temperatures come from the miner's sensors.":
@@ -232,8 +233,8 @@ export const PT_TEXTS: Record<string, string> = {
   'not measured': 'não medido',
   'applied': 'aplicado',
   'Keep tuned': 'Manter afinado',
-  'On this board it also watches each chip: a chip that keeps making errors on its own goes a small step down, and comes back up when it has run clean for an hour.':
-    'Nesta placa também vigia cada chip: um chip que continue a dar erros sozinho desce um pequeno passo e volta a subir depois de uma hora sem erros.',
+  'On this board it also tunes each chip: it tries the chip with the most errors a small step down and the cleanest chip a step up, measures for half an hour, and keeps the change only when the chips make more valid hashes than before.':
+    'Nesta placa também afina cada chip: experimenta descer um pequeno passo o chip com mais erros e subir um passo o chip mais limpo, mede durante meia hora e só mantém a alteração se os chips fizerem mais hashes válidos do que antes.',
   'Not all miners mine to the same payout address': 'Nem todos os mineiros mineram para o mesmo endereço de pagamento',
   "A block found by one of these would be paid to a different address than the others. If that isn't on purpose, check its pool settings.": "Um bloco encontrado por um destes seria pago a um endereço diferente dos outros. Se não for de propósito, verifica as definições de pool dele.",
   'Alert me when one of these miners stops answering': 'Avisa-me quando um destes mineiros deixar de responder',
