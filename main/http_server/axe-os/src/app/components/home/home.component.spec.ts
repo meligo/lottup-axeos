@@ -218,6 +218,34 @@ describe('HomeComponent', () => {
     expect(component.performance({ ...base, hashRate_10m: 0, hashRate_1m: 900 })).toBe('medium');
   });
 
+  it('keeps the rating steady when a value hovers around a threshold', () => {
+    const base = { ...mockSystemInfo, power_fault: undefined, expectedHashrate: 1000, hashRate: 1000, hashRate_1m: 1000, hashRate_10m: 1000, errorPercentage: 1, power: 15 } as any;
+    // Shown as good: 3.4% errors is not enough to drop, 3.6% is.
+    expect(component.performance(base, 3.4, 'good')).toBe('good');
+    expect(component.performance(base, 3.6, 'good')).toBe('medium');
+    // Shown as medium: has to come down to 2.5% to be good again.
+    expect(component.performance(base, 2.7, 'medium')).toBe('medium');
+    expect(component.performance(base, 2.4, 'medium')).toBe('good');
+    expect(component.performance({ ...base, hashRate_10m: 940 }, 1, 'good')).toBe('good');
+    expect(component.performance({ ...base, hashRate_10m: 920 }, 1, 'good')).toBe('medium');
+    expect(component.performance(base, 5.8, 'poor')).toBe('poor');
+    expect(component.performance(base, 5.4, 'poor')).toBe('medium');
+  });
+
+  it('judges errors on their five-minute average, not on one reading', () => {
+    const base = { ...mockSystemInfo, power_fault: undefined, expectedHashrate: 1000, hashRate: 1000, hashRate_1m: 1000, hashRate_10m: 1000, errorPercentage: 1.5, power: 15 } as any;
+    component['errorSamples'] = [];
+    (component as any).rating = undefined;
+    for (let i = 0; i < 20; i++) component['updateRating'](base, i * 5000);
+    expect(component.rating).toBe('good');
+    // One spike to 5% barely moves the average.
+    component['updateRating']({ ...base, errorPercentage: 5 }, 100_000);
+    expect(component.rating).toBe('good');
+    // Five minutes of 5% does.
+    for (let i = 0; i < 70; i++) component['updateRating']({ ...base, errorPercentage: 5 }, 105_000 + i * 5000);
+    expect(component.rating).toBe('medium');
+  });
+
   it('shows no electricity cost until a price is set', () => {
     expect(component.hasPrices).toBeFalse();
     expect(component.electricityCost(100, 1)).toBe('');

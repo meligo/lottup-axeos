@@ -147,6 +147,8 @@ export class HomeComponent implements OnInit, OnDestroy {
   public widgetDefs = WIDGET_DEFAULTS;
 
   // Lottup AxeOS: electricity cost at the current power, from the price in the Lottup settings.
+  public rating?: 'good' | 'medium' | 'poor';
+  private errorSamples: { t: number, v: number }[] = [];
   public electricity?: IElectricity;
   private cheapWindow: ICheapWindow = { cheapStart: 1320, cheapEnd: 480 };
   public readonly costPeriods = [
@@ -256,17 +258,34 @@ export class HomeComponent implements OnInit, OnDestroy {
   /**
    * Lottup AxeOS: how well the miner is doing, the worst of three checks deciding:
    * average hashrate against expected, hashing errors, and energy per terahash.
+   * `errors` is the error rate to judge. Once a level is shown, `previous`, a value
+   * has to pass its threshold by a margin before the level changes, so a number
+   * hovering around a threshold does not make the label flip.
    */
-  performance(info: ISystemInfo): 'good' | 'medium' | 'poor' | undefined {
+  performance(info: ISystemInfo, errors = info.errorPercentage ?? 0, previous?: 'good' | 'medium' | 'poor'): 'good' | 'medium' | 'poor' | undefined {
     if (info.power_fault) return 'poor';
     const hashrate = info.hashRate_10m || info.hashRate_1m || info.hashRate;
     if (!(info.expectedHashrate > 0) || !(hashrate > 0)) return undefined;
     const percent = hashrate / info.expectedHashrate * 100;
-    const errors = info.errorPercentage ?? 0;
     const jPerTh = info.power / (hashrate / 1000);
-    if (percent < 85 || errors > 6 || jPerTh > 30) return 'poor';
-    if (percent < 95 || errors > 3 || jPerTh > 20) return 'medium';
+    // Margin towards the level shown now: +1 keeps a better level longer, -1 a worse one.
+    const level = (limit: 0 | 1) => {
+      const rank = { good: 0, medium: 1, poor: 2 };
+      const keep = previous === undefined ? 0 : rank[previous] <= limit ? 1 : -1;
+      const [pct, err, jth] = limit === 0 ? [95, 3, 20] : [85, 6, 30];
+      return percent < pct - 2 * keep || errors > err + 0.5 * keep || jPerTh > jth + keep;
+    };
+    if (level(1)) return 'poor';
+    if (level(0)) return 'medium';
     return 'good';
+  }
+
+  /** Mean error rate over the last five minutes of readings, then the rating with it. */
+  private updateRating(info: ISystemInfo, now = Date.now()): void {
+    this.errorSamples.push({ t: now, v: info.errorPercentage ?? 0 });
+    while (this.errorSamples.length && now - this.errorSamples[0].t > 300_000) this.errorSamples.shift();
+    const mean = this.errorSamples.reduce((a, s) => a + s.v, 0) / this.errorSamples.length;
+    this.rating = this.performance(info, mean, this.rating);
   }
 
   get hasPrices(): boolean {
@@ -987,6 +1006,7 @@ export class HomeComponent implements OnInit, OnDestroy {
 
         this.updateChartDataSources(info);
 
+        this.updateRating(info);
         this.efficiency = this.calculateEfficiency(info, 'hashRate');
         this.efficiencyAverage = this.calculateEfficiency(info, 'hashRate_1m');
         this.expectedEfficiency = this.calculateEfficiency(info, 'expectedHashrate');
