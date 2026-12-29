@@ -2,7 +2,7 @@ import { lottupLocale } from 'src/app/pipes/lottup-number.pipe';
 import { Component, OnInit, ViewChild, Input, OnDestroy, ElementRef, HostListener, effect, NgZone, ChangeDetectionStrategy, ChangeDetectorRef } from '@angular/core';
 import { map, Observable, shareReplay, Subscription, switchMap, tap, first, Subject, takeUntil, BehaviorSubject, filter, combineLatest, catchError, of, startWith } from 'rxjs';
 import { HttpClient, HttpErrorResponse } from '@angular/common/http';
-import { ICheapWindow, IElectricity, costOf, hasPrices, money } from 'src/app/services/lottup-electricity';
+import { COST_PERIODS, ICheapWindow, IElectricity, costOf, hasPrices, money } from 'src/app/services/lottup-electricity';
 import { getHttpErrorMessage } from 'src/app/utils/error-handler';
 import { isFrequencyLow } from 'src/app/utils/common-functions';
 import { FormBuilder, FormGroup } from '@angular/forms';
@@ -154,12 +154,7 @@ export class HomeComponent implements OnInit, OnDestroy {
   private errorSamples: { t: number, v: number }[] = [];
   public electricity?: IElectricity;
   private cheapWindow: ICheapWindow = { cheapStart: 1320, cheapEnd: 480 };
-  public readonly costPeriods = [
-    { label: 'Day', days: 1 },
-    { label: 'Week', days: 7 },
-    { label: 'Month', days: 30.44 },
-    { label: 'Year', days: 365.25 },
-  ];
+  public readonly costPeriods = COST_PERIODS;
   public hiddenWidgets = new Set<string>();
   private stashedWidgets = new Map<string, HTMLElement>();
 

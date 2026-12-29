@@ -163,6 +163,7 @@ export const PT_TEXTS: Record<string, string> = {
   'Hashrate under 85% of expected, errors over 6% or more than 30 J/Th.': 'Hashrate abaixo de 85% do esperado, erros acima de 6% ou mais de 30 J/Th.',
   'Nominal': 'Nominal',
   "What the chip's maker states for this chip type.": 'O que o fabricante do chip indica para este tipo de chip.',
+  'Electricity cost of all miners': 'Custo da eletricidade de todos os mineiros',
   'Day': 'Dia',
   'Week': 'Semana',
   'Month': 'Mês',
