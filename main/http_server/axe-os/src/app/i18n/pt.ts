@@ -255,6 +255,12 @@ export const PT_TEXTS: Record<string, string> = {
   'Header': 'Cabeçalho',
   'Job': 'Trabalho',
   'Yes': 'Sim',
+  'Use the last run': 'Usar a última execução',
+  '"Use the last run" is for when you changed a limit: it goes straight to the best point the last full run measured that fits the limits above, checks that it still holds, fine-tunes and confirms. It takes about 20 minutes. If nothing measured fits, it runs the full search.':
+    '"Usar a última execução" serve para quando mudaste um limite: vai diretamente ao melhor ponto medido na última execução completa que cabe nos limites acima, verifica se ainda se aguenta, afina e confirma. Demora cerca de 20 minutos. Se nada do que foi medido couber, faz a pesquisa completa.',
+  'Last full run:': 'Última execução completa:',
+  'Last full run': 'Última execução completa',
+  'Started from the last run': 'Iniciado a partir da última execução',
   'Give each chip its own frequency at the end': 'Dar a cada chip a sua própria frequência no fim',
   'This board has several chips. After the common setting is found, each chip goes a few small steps up or down, depending on its own errors. That adds up to half an hour. A run without this puts all chips back on the common frequency.':
     'Esta placa tem vários chips. Depois de encontrada a definição comum, cada chip sobe ou desce alguns pequenos passos, consoante os seus próprios erros. Isso acrescenta até meia hora. Uma execução sem isto volta a pôr todos os chips na frequência comum.',
