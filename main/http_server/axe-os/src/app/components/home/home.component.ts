@@ -1,7 +1,8 @@
 import { lottupLocale } from 'src/app/pipes/lottup-number.pipe';
 import { Component, OnInit, ViewChild, Input, OnDestroy, ElementRef, HostListener, effect, NgZone, ChangeDetectionStrategy, ChangeDetectorRef } from '@angular/core';
 import { map, Observable, shareReplay, Subscription, switchMap, tap, first, Subject, takeUntil, BehaviorSubject, filter, combineLatest, catchError, of, startWith } from 'rxjs';
-import { HttpErrorResponse } from '@angular/common/http';
+import { HttpClient, HttpErrorResponse } from '@angular/common/http';
+import { ICheapWindow, IElectricity, costOf, hasPrices, money } from 'src/app/services/lottup-electricity';
 import { getHttpErrorMessage } from 'src/app/utils/error-handler';
 import { isFrequencyLow } from 'src/app/utils/common-functions';
 import { FormBuilder, FormGroup } from '@angular/forms';
@@ -144,6 +145,16 @@ export class HomeComponent implements OnInit, OnDestroy {
   private grid!: GridStack;
   public editMode = false;
   public widgetDefs = WIDGET_DEFAULTS;
+
+  // Lottup AxeOS: electricity cost at the current power, from the price in the Lottup settings.
+  public electricity?: IElectricity;
+  private cheapWindow: ICheapWindow = { cheapStart: 1320, cheapEnd: 480 };
+  public readonly costPeriods = [
+    { label: 'Day', days: 1 },
+    { label: 'Week', days: 7 },
+    { label: 'Month', days: 30.44 },
+    { label: 'Year', days: 365.25 },
+  ];
   public hiddenWidgets = new Set<string>();
   private stashedWidgets = new Map<string, HTMLElement>();
 
@@ -226,7 +237,8 @@ export class HomeComponent implements OnInit, OnDestroy {
     private dashboardEditService: DashboardEditService,
     public layoutService: LayoutService,
     private ngZone: NgZone,
-    private cd: ChangeDetectorRef
+    private cd: ChangeDetectorRef,
+    private http: HttpClient
   ) {
     this.initializeChart();
 
@@ -241,7 +253,40 @@ export class HomeComponent implements OnInit, OnDestroy {
     });
   }
 
+  /**
+   * Lottup AxeOS: how well the miner is doing, the worst of three checks deciding:
+   * average hashrate against expected, hashing errors, and energy per terahash.
+   */
+  performance(info: ISystemInfo): 'good' | 'medium' | 'poor' | undefined {
+    if (info.power_fault) return 'poor';
+    const hashrate = info.hashRate_10m || info.hashRate_1m || info.hashRate;
+    if (!(info.expectedHashrate > 0) || !(hashrate > 0)) return undefined;
+    const percent = hashrate / info.expectedHashrate * 100;
+    const errors = info.errorPercentage ?? 0;
+    const jPerTh = info.power / (hashrate / 1000);
+    if (percent < 85 || errors > 6 || jPerTh > 30) return 'poor';
+    if (percent < 95 || errors > 3 || jPerTh > 20) return 'medium';
+    return 'good';
+  }
+
+  get hasPrices(): boolean {
+    return hasPrices(this.electricity);
+  }
+
+  /** Electricity cost of running at `watts` for `days`, at the day's average price; the card shows the currency once. */
+  electricityCost(watts: number, days: number): string {
+    if (!this.electricity) return '';
+    return money(costOf(watts, days * 86400, this.electricity, this.cheapWindow), '').trim();
+  }
+
   ngOnInit(): void {
+    this.http.get<any>(`${this.uri}/api/lottup/settings`).pipe(catchError(() => of(undefined)), takeUntil(this.destroy$)).subscribe(s => {
+      if (!s?.electricity) return;
+      this.electricity = s.electricity;
+      if (s.schedule) this.cheapWindow = { cheapStart: s.schedule.cheapStart, cheapEnd: s.schedule.cheapEnd };
+      this.cd.markForCheck();
+    });
+
     this.dashboardEditService.widgetDefs = this.widgetDefs;
     this.dashboardEditService.isActive$.next(true);
 

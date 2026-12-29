@@ -201,6 +201,45 @@ describe('HomeComponent', () => {
     expect(component).toBeTruthy();
   });
 
+  it('rates the miner good, medium or poor, the worst check deciding', () => {
+    const base = { ...mockSystemInfo, power_fault: undefined, expectedHashrate: 1000, hashRate: 1000, hashRate_1m: 1000, hashRate_10m: 1000, errorPercentage: 1, power: 15 } as any;
+    expect(component.performance(base)).toBe('good');
+    expect(component.performance({ ...base, hashRate_10m: 940 })).toBe('medium');
+    expect(component.performance({ ...base, hashRate_10m: 840 })).toBe('poor');
+    expect(component.performance({ ...base, errorPercentage: 3.5 })).toBe('medium');
+    expect(component.performance({ ...base, errorPercentage: 6.5 })).toBe('poor');
+    expect(component.performance({ ...base, power: 21 })).toBe('medium');
+    expect(component.performance({ ...base, power: 31 })).toBe('poor');
+    expect(component.performance({ ...base, power_fault: 'Power fault' })).toBe('poor');
+    // No verdict before there is an expected hashrate or any hashing.
+    expect(component.performance({ ...base, expectedHashrate: 0 })).toBeUndefined();
+    expect(component.performance({ ...base, hashRate: 0, hashRate_1m: 0, hashRate_10m: 0 })).toBeUndefined();
+    // Falls back to the shorter averages right after a start.
+    expect(component.performance({ ...base, hashRate_10m: 0, hashRate_1m: 900 })).toBe('medium');
+  });
+
+  it('shows no electricity cost until a price is set', () => {
+    expect(component.hasPrices).toBeFalse();
+    expect(component.electricityCost(100, 1)).toBe('');
+    component.electricity = { price: 0, cheapPrice: 0, currency: 'EUR' };
+    expect(component.hasPrices).toBeFalse();
+  });
+
+  it('works out the electricity cost per day, week, month and year', () => {
+    component.electricity = { price: 0.25, cheapPrice: 0, currency: 'EUR' };
+    expect(component.hasPrices).toBeTrue();
+    // 100 W around the clock is 2.4 kWh a day.
+    expect(component.costPeriods.map(p => component.electricityCost(100, p.days)))
+      .toEqual(['0.60', '4.20', '18.26', '219']);
+  });
+
+  it('uses the cheap-hours price for the part of the day it applies to', () => {
+    component.electricity = { price: 0.30, cheapPrice: 0.10, currency: 'EUR' };
+    component['cheapWindow'] = { cheapStart: 0, cheapEnd: 720 };
+    // Half the day at 0.10 and half at 0.30 averages 0.20 per kWh.
+    expect(component.electricityCost(100, 1)).toBe('0.48');
+  });
+
   it('uses the device presets for frequency messages', () => {
     const info = { ...mockSystemInfo, frequency: 100 };
     const error = { duration: 0, startTime: null };
