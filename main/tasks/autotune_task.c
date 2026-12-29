@@ -2,6 +2,7 @@
 #include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -15,6 +16,7 @@
 #include "nvs_config.h"
 #include "lottup_alerts.h"
 #include "lottup_config.h"
+#include "lottup_health.h"
 #include "lottup_schedule.h"
 #include "lottup_quiet.h"
 
@@ -45,6 +47,7 @@ static const char * TAG = "autotune";
 #define KT_KEY_POWER  "kt_power"
 #define KT_KEY_ERR    "kt_err"
 #define KT_KEY_CHIPS  "kt_chips"   // per-chip steps, like "0,1,-2,0"
+#define KT_KEY_WEEK   "kt_week"    // what Keep tuned did on each of the last 7 days
 #define KT_KEY_CHIPS_TOP "kt_chips_top"   // the steps autotune found: Keep tuned never goes above them
 
 // Per-chip frequency: after the common point is found, each chip moves a few
@@ -712,11 +715,114 @@ static void kt_reset_window(void)
     memset(&kt.chips, 0, sizeof(kt.chips));
 }
 
+// What Keep tuned did, a line per day for a week: how often it stepped in, and
+// how much hashrate that cost against the tuned settings.
+typedef struct {
+    uint16_t day;        // days since 1970; 0 = empty
+    uint16_t hot;        // steps down for heat or power
+    uint16_t volt;       // voltage raises for errors
+    uint16_t chip;       // single chips stepped down
+    uint16_t evals;      // 10-minute checks
+    uint32_t lost;       // sum over the checks of the hashrate given up, in 1/1000
+} kt_day_t;
+
+static kt_day_t kt_week[7];
+static bool kt_week_loaded;
+
+static float power_cap(void);
+
+static void kt_week_load(void)
+{
+    if (kt_week_loaded) return;
+    kt_week_loaded = true;
+    char saved[200];
+    if (!lottup_config_get_str(KT_KEY_WEEK, saved, sizeof(saved), "")) return;
+    const char * p = saved;
+    for (int i = 0; i < 7 && *p; i++) {
+        unsigned day, hot, volt, chip, evals, lost;
+        int used = 0;
+        if (sscanf(p, "%u:%u:%u:%u:%u:%u%n", &day, &hot, &volt, &chip, &evals, &lost, &used) != 6) break;
+        kt_week[i] = (kt_day_t) { (uint16_t) day, (uint16_t) hot, (uint16_t) volt, (uint16_t) chip, (uint16_t) evals, lost };
+        p += used;
+        if (*p == ';') p++;
+    }
+}
+
+static void kt_week_save(void)
+{
+    char saved[200] = "";
+    size_t len = 0;
+    for (int i = 0; i < 7; i++) {
+        const kt_day_t * d = &kt_week[i];
+        len += snprintf(saved + len, sizeof(saved) - len, "%s%u:%u:%u:%u:%u:%u", i ? ";" : "", d->day, d->hot, d->volt, d->chip, d->evals, (unsigned) d->lost);
+    }
+    lottup_config_set_str(KT_KEY_WEEK, saved);
+}
+
+// Today's line, started fresh when it still holds the same weekday of last week.
+static kt_day_t * kt_week_today(uint16_t day)
+{
+    kt_week_load();
+    kt_day_t * d = &kt_week[day % 7];
+    if (d->day != day) *d = (kt_day_t) { .day = day };
+    return d;
+}
+
+// The last 7 days together. False when Keep tuned didn't run in them.
+static bool kt_week_sum(uint16_t today, kt_day_t * sum)
+{
+    kt_week_load();
+    *sum = (kt_day_t) { 0 };
+    for (int i = 0; i < 7; i++) {
+        const kt_day_t * d = &kt_week[i];
+        if (!d->day || d->day > today || today - d->day >= 7) continue;
+        sum->hot += d->hot;
+        sum->volt += d->volt;
+        sum->chip += d->chip;
+        sum->evals += d->evals;
+        sum->lost += d->lost;
+    }
+    return sum->evals > 0;
+}
+
+static uint16_t kt_today(void)
+{
+    time_t t = time(NULL);
+    return t > 1600000000 ? (uint16_t) (t / 86400) : 0;
+}
+
+// One 10-minute check: what it did and how far below the tuned settings the miner runs.
+static void kt_week_note(int hot, int volt, int chip, float lost_fraction)
+{
+    uint16_t day = kt_today();
+    if (!day) return;   // no clock yet
+    kt_day_t * d = kt_week_today(day);
+    d->hot += hot;
+    d->volt += volt;
+    d->chip += chip;
+    d->evals++;
+    if (lost_fraction > 0) d->lost += (uint32_t) lroundf(lost_fraction * 1000);
+    // Flash is written when something happened, and otherwise once an hour.
+    if (hot || volt || chip || d->evals % 6 == 0) kt_week_save();
+}
+
+bool AUTOTUNE_keep_tuned_week(int * steps_down, int * voltage_raises, int * chip_steps, float * lost_percent)
+{
+    kt_day_t sum;
+    uint16_t day = kt_today();
+    if (!day || !kt_week_sum(day, &sum)) return false;
+    *steps_down = sum.hot;
+    *voltage_raises = sum.volt;
+    *chip_steps = sum.chip;
+    *lost_percent = sum.lost / 10.0f / sum.evals;
+    return true;
+}
+
 // Boards with a frequency per chip: a chip that keeps making errors on its own gets
 // one small step down, and comes back up, a step an hour, when it runs clean and
 // the miner has headroom. Returns true when single chips are the problem, so the
 // common voltage is left alone.
-static bool kt_tune_chips(const chip_samples_t * window, float target, bool headroom)
+static bool kt_tune_chips(const chip_samples_t * window, float target, bool headroom, int * stepped_down)
 {
     int count = chip_count();
     int8_t steps[AUTOTUNE_MAX_CHIPS], top[AUTOTUNE_MAX_CHIPS];
@@ -741,6 +847,7 @@ static bool kt_tune_chips(const chip_samples_t * window, float target, bool head
             if (++kt.chip_bad[i] >= 2 && steps[i] > -CHIP_MAX_STEPS) {
                 kt.chip_bad[i] = 0;
                 steps[i]--;
+                (*stepped_down)++;
                 if (len < sizeof(what)) len += snprintf(what + len, sizeof(what) - len, "%schip %d down (%.1f%% errors)", len ? ", " : "", i + 1, error_pct[i]);
             }
             continue;
@@ -816,7 +923,7 @@ static void keep_tuned_tick(void)
     float max_temp = lottup_config_get_float(KT_KEY_TEMP, 68);
     float max_vr = lottup_config_get_float(KT_KEY_VR, 80);
     // Without an autotune run there is no limit saved yet: use the board's default
-    float max_power = lottup_config_get_float(KT_KEY_POWER, AUTOTUNE_default_max_power());
+    float max_power = fminf(lottup_config_get_float(KT_KEY_POWER, AUTOTUNE_default_max_power()), power_cap());
     float target = lottup_config_get_float(KT_KEY_ERR, 3);
     uint16_t tuned_freq = lottup_config_get_u16(KT_KEY_FREQ, cur_freq);
     uint16_t tuned_mv = lottup_config_get_u16(KT_KEY_MV, cur_mv);
@@ -830,18 +937,31 @@ static void keep_tuned_tick(void)
     // says little: it's only "hot" past the limit, or near it with the fan
     // nearly flat out.
     char why[64];
+    // How much hashrate the miner gives up right now against the tuned settings
+    float lost = cur_freq < tuned_freq && tuned_freq ? 1.0f - (float) cur_freq / tuned_freq : 0;
+    if (per_chip && cur_freq) {
+        int8_t top[AUTOTUNE_MAX_CHIPS];
+        chips_top(top);
+        float below = 0;
+        for (int i = 0; i < chip_count(); i++) below += top[i] > chip_steps[i] ? (top[i] - chip_steps[i]) * CHIP_STEP_MHZ : 0;
+        if (chip_count()) lost += below / chip_count() / cur_freq;
+    }
     bool hot = temp > max_temp || vr > max_vr - 2 || power > max_power || (temp > max_temp - 1 && fan > 95);
     if (hot) {
         kt.cool_evals = 0;
         if (cur_freq - FREQUENCY_STEP_MHZ >= freq_lo) {
             snprintf(why, sizeof(why), "Running hot (ASIC %.0f C, VR %.0f C, fan %.0f%%, %.1f W)", temp, vr, fan, power);
             kt_set(cur_freq - FREQUENCY_STEP_MHZ, cur_mv, why);
+            kt_week_note(1, 0, 0, lost);
+        } else {
+            kt_week_note(0, 0, 0, lost);
         }
         return;
     }
 
     bool headroom = temp < max_temp - 1 && vr < max_vr - 8 && fan < 80 && power < max_power - 1;
-    bool single_chips = per_chip && kt_tune_chips(&chips, target, headroom);
+    int chips_down = 0, volts_up = 0;
+    bool single_chips = per_chip && kt_tune_chips(&chips, target, headroom, &chips_down);
 
     if (err > target * 2 && !single_chips) {
         if (++kt.high_err_evals >= 2 && cur_mv + VOLTAGE_STEP_MV <= mv_hi && cur_mv + VOLTAGE_STEP_MV <= tuned_mv + KT_EXTRA_MV
@@ -849,10 +969,12 @@ static void keep_tuned_tick(void)
             kt.high_err_evals = 0;
             snprintf(why, sizeof(why), "ASIC errors up to %.1f%%", err);
             kt_set(cur_freq, cur_mv + VOLTAGE_STEP_MV, why);
+            volts_up = 1;
         }
     } else {
         kt.high_err_evals = 0;
     }
+    kt_week_note(0, volts_up, chips_down, lost);
 
     if (cur_freq < tuned_freq && headroom) {
         if (++kt.cool_evals >= KT_COOL_EVALS) {
@@ -888,6 +1010,15 @@ static void keep_tuned_json(cJSON * root)
     cJSON_AddNumberToObject(k, "tunedFrequency", lottup_config_get_u16(KT_KEY_FREQ, 0));
     cJSON_AddNumberToObject(k, "tunedVoltage", lottup_config_get_u16(KT_KEY_MV, 0));
     cJSON_AddStringToObject(k, "lastAction", kt.last_action);
+    int hot, volt, chip;
+    float lost;
+    if (AUTOTUNE_keep_tuned_week(&hot, &volt, &chip, &lost)) {
+        cJSON * w = cJSON_AddObjectToObject(k, "week");
+        cJSON_AddNumberToObject(w, "stepsDown", hot);
+        cJSON_AddNumberToObject(w, "voltageRaises", volt);
+        cJSON_AddNumberToObject(w, "chipSteps", chip);
+        cJSON_AddNumberToObject(w, "lostPercent", lost);
+    }
 }
 
 void AUTOTUNE_task(void * pvParameters)
@@ -913,6 +1044,16 @@ static float clampf(float v, float lo, float hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+// The most the board may draw: what the board allows, and less when the owner
+// entered a power supply that can't give that much.
+static float power_cap(void)
+{
+    float cap = GLOBAL_STATE ? GLOBAL_STATE->DEVICE_CONFIG.family.max_power : 0;
+    float supply = lottup_health_power_cap();
+    if (supply > 0 && supply < cap) cap = supply;
+    return fmaxf(cap, LIMIT_POWER_MIN);
+}
+
 esp_err_t AUTOTUNE_start(const autotune_params_t * params)
 {
     if (!lock) lock = xSemaphoreCreateMutex();
@@ -921,10 +1062,10 @@ esp_err_t AUTOTUNE_start(const autotune_params_t * params)
     if (check_health()) return ESP_ERR_INVALID_STATE;
     if (GLOBAL_STATE->SELF_TEST_MODULE.is_active) return ESP_ERR_INVALID_STATE;
 
-    float power_cap = GLOBAL_STATE->DEVICE_CONFIG.family.max_power;
+    float board_power = GLOBAL_STATE->DEVICE_CONFIG.family.max_power;
     if (params->max_temp < LIMIT_TEMP_MIN || params->max_temp > LIMIT_TEMP_MAX
         || params->max_vr_temp < LIMIT_VR_TEMP_MIN || params->max_vr_temp > LIMIT_VR_TEMP_MAX
-        || params->max_power < LIMIT_POWER_MIN || params->max_power > power_cap
+        || params->max_power < LIMIT_POWER_MIN || params->max_power > board_power
         || params->error_target < LIMIT_ERROR_MIN || params->error_target > LIMIT_ERROR_MAX) {
         return ESP_ERR_INVALID_ARG;
     }
@@ -932,7 +1073,7 @@ esp_err_t AUTOTUNE_start(const autotune_params_t * params)
     xSemaphoreTake(lock, portMAX_DELAY);
     memset(&at, 0, sizeof(at));
     at.params = *params;
-    at.params.max_power = clampf(params->max_power, LIMIT_POWER_MIN, power_cap);
+    at.params.max_power = clampf(params->max_power, LIMIT_POWER_MIN, power_cap());
     at.orig_freq = (uint16_t) lroundf(nvs_config_get_float(NVS_CONFIG_ASIC_FREQUENCY));
     at.orig_mv = nvs_config_get_u16(NVS_CONFIG_ASIC_VOLTAGE);
     at.best_index = -1;
@@ -1020,8 +1161,9 @@ cJSON * AUTOTUNE_status_json(void)
 
     cJSON_AddStringToObject(root, "state", state_name(at.state));
     cJSON_AddStringToObject(root, "message", at.message);
-    cJSON_AddNumberToObject(root, "defaultMaxPower", AUTOTUNE_default_max_power());
-    cJSON_AddNumberToObject(root, "maxPowerLimit", GLOBAL_STATE ? GLOBAL_STATE->DEVICE_CONFIG.family.max_power : 0);
+    cJSON_AddNumberToObject(root, "defaultMaxPower", fminf(AUTOTUNE_default_max_power(), power_cap()));
+    cJSON_AddNumberToObject(root, "maxPowerLimit", power_cap());
+    cJSON_AddNumberToObject(root, "powerSupplyCap", lottup_health_power_cap());
     if (GLOBAL_STATE && ASIC_has_chip_frequency(GLOBAL_STATE)) {
         float offsets[AUTOTUNE_MAX_CHIPS];
         AUTOTUNE_chip_offsets(offsets, AUTOTUNE_MAX_CHIPS);

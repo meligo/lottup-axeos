@@ -5,6 +5,7 @@
 
 #include "esp_log.h"
 
+#include "autotune_task.h"
 #include "global_state.h"
 #include "utils.h"
 
@@ -140,6 +141,16 @@ static void build_and_send(bool reset)
 
     lottup_alerts_send(LOTTUP_ALERT_INFO, L("Daily summary", "Resumo diário"), body);
     ESP_LOGI(TAG, "%s", body);
+
+    // Once a week: what Keep tuned had to do, so slow decline (dust, a tired fan) shows
+    int hot, volt, chip;
+    float lost;
+    if (reset && time(NULL) / DAY_S % 7 == 0 && AUTOTUNE_keep_tuned_week(&hot, &volt, &chip, &lost) && hot + volt + chip > 0) {
+        snprintf(body, sizeof(body), L("In the last 7 days Keep tuned stepped down for heat or power %d times, raised the voltage %d times and stepped single chips down %d times. That cost about %.1f%% of the hashrate of the tuned settings. Many corrections can mean dust, a tired fan or a warmer room.",
+                   "Nos últimos 7 dias o Manter afinado desceu por calor ou potência %d vezes, subiu a tensão %d vezes e desceu chips individuais %d vezes. Isso custou cerca de %.1f%% do hashrate das definições afinadas. Muitas correções podem significar pó, uma ventoinha cansada ou uma sala mais quente."),
+                 hot, volt, chip, lost);
+        lottup_alerts_send(LOTTUP_ALERT_INFO, L("Keep tuned this week", "Manter afinado esta semana"), body);
+    }
 }
 
 static int today_code(void)

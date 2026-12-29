@@ -26,6 +26,7 @@ export interface IAutotuneStatus {
   message: string;
   defaultMaxPower?: number;
   maxPowerLimit?: number;
+  powerSupplyCap?: number;   // 80% of the power supply's rating, 0 when none was entered
   chipOffsets?: number[];   // boards with several chips: MHz above or below the common frequency
   profile?: 'max' | 'efficiency';
   originalFrequency?: number;
@@ -43,6 +44,7 @@ export interface IAutotuneStatus {
     tunedFrequency: number;
     tunedVoltage: number;
     lastAction: string;
+    week?: { stepsDown: number; voltageRaises: number; chipSteps: number; lostPercent: number };
   };
 }
 

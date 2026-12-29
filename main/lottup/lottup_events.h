@@ -28,6 +28,7 @@ typedef enum {
     LOTTUP_EV_LOW_HASHRATE,     // the watchdog restarted mining
     LOTTUP_EV_NO_SHARES,        // the same
     LOTTUP_EV_SETTING,          // a setting changed, whoever changed it
+    LOTTUP_EV_STALLED_DOMAIN,   // part of a chip stopped hashing; the watchdog restarted mining
 } lottup_event_t;
 
 void lottup_events_init(GlobalState * global_state);

@@ -370,6 +370,7 @@ static const char * type_name(uint8_t type)
         case LOTTUP_EV_LOW_HASHRATE: return "lowHashrate";
         case LOTTUP_EV_NO_SHARES:    return "noShares";
         case LOTTUP_EV_SETTING:      return "setting";
+        case LOTTUP_EV_STALLED_DOMAIN: return "stalledDomain";
         default:                     return "unknown";
     }
 }
