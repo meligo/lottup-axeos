@@ -206,7 +206,7 @@ export const PT_TEXTS: Record<string, string> = {
   'Some errors': 'Alguns erros',
   'Tuning history': 'Histórico de afinação',
   'What autotune and Keep tuned changed on your miners, newest first. Each miner keeps its own list, also after a restart.':
-    'O que o autotune e o Manter afinado alteraram nos seus mineiros, do mais recente para o mais antigo. Cada mineiro guarda a sua própria lista, também depois de reiniciar.',
+    'O que o autotune e o Manter afinado alteraram nos teus mineiros, do mais recente para o mais antigo. Cada mineiro guarda a sua própria lista, também depois de reiniciar.',
   'Low hashrate': 'Hashrate baixo',
   'Not hashing': 'Parado',
   "The small bars are the hashing domains inside each chip, in GH/s. The chips don't report their own temperature: the temperatures come from the miner's sensors.":
