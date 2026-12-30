@@ -29,6 +29,7 @@ typedef enum {
     LOTTUP_EV_NO_SHARES,        // the same
     LOTTUP_EV_SETTING,          // a setting changed, whoever changed it
     LOTTUP_EV_STALLED_DOMAIN,   // part of a chip stopped hashing; the watchdog restarted mining
+    LOTTUP_EV_TUNING,           // autotune or Keep tuned changed something; the text says what
 } lottup_event_t;
 
 void lottup_events_init(GlobalState * global_state);
@@ -38,6 +39,9 @@ void lottup_events_tick(int64_t now);
 
 // Only from the alerts monitor task (that's where the watchdog runs too).
 void lottup_events_add(lottup_event_t type);
+
+// What autotune or Keep tuned did, in words (up to 115 characters). From any task.
+void lottup_events_note_tuning(const char * text);
 
 // Newest first.
 cJSON * lottup_events_json(void);

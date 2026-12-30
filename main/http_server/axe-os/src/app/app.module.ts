@@ -35,6 +35,7 @@ import { NetworkComponent } from './components/network/network.component';
 import { SettingsComponent } from './components/settings/settings.component';
 import { SwarmComponent } from './components/swarm/swarm.component';
 import { SwarmCopyComponent } from './components/swarm-copy/swarm-copy.component';
+import { SwarmTuningComponent } from './components/swarm-tuning/swarm-tuning.component';
 import { ScoreboardComponent } from './components/scoreboard/scoreboard.component';
 import { SwarmUpdateComponent } from './components/swarm-update/swarm-update.component';
 import { AutotuneComponent } from './components/autotune/autotune.component';
@@ -82,6 +83,7 @@ const components = [
 
     SwarmComponent,
     SwarmCopyComponent,
+    SwarmTuningComponent,
     ScoreboardComponent,
     SwarmUpdateComponent,
     AutotuneComponent,

@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -59,6 +60,17 @@ typedef struct {
     event_t event;
     int64_t at_us;
 } waiting_t;
+
+// A tuning event has one long text: it uses the room of text, name, from and to together.
+#define LONG_TEXT_AT    offsetof(event_t, text)
+#define LONG_TEXT_ROOM  (sizeof(event_t) - LONG_TEXT_AT)
+#define MAX_NOTES       6
+
+static struct {
+    char text[LONG_TEXT_ROOM];
+    int64_t at_us;
+} notes[MAX_NOTES];             // from other tasks, picked up by the tick
+static int note_count;
 
 // Follows one condition and notes when it starts and ends.
 typedef struct {
@@ -168,6 +180,37 @@ static void add_at(event_t e, int64_t at_us)
 void lottup_events_add(lottup_event_t type)
 {
     add_at((event_t) { .type = type }, esp_timer_get_time());
+}
+
+void lottup_events_note_tuning(const char * text)
+{
+    if (!events) return;
+    xSemaphoreTake(lock, portMAX_DELAY);
+    if (note_count < MAX_NOTES) {
+        strlcpy(notes[note_count].text, text, sizeof(notes[note_count].text));
+        notes[note_count++].at_us = esp_timer_get_time();
+    }
+    xSemaphoreGive(lock);
+}
+
+static void take_notes(void)
+{
+    static event_t e;
+    for (;;) {
+        int64_t at_us;
+        xSemaphoreTake(lock, portMAX_DELAY);
+        bool any = note_count > 0;
+        if (any) {
+            memset(&e, 0, sizeof(e));
+            e.type = LOTTUP_EV_TUNING;
+            memcpy((char *) &e + LONG_TEXT_AT, notes[0].text, LONG_TEXT_ROOM);
+            at_us = notes[0].at_us;
+            memmove(&notes[0], &notes[1], sizeof(notes[0]) * (size_t) --note_count);
+        }
+        xSemaphoreGive(lock);
+        if (!any) return;
+        add_at(e, at_us);
+    }
 }
 
 // Events wait here until the clock is set and the storage is ready.
@@ -335,6 +378,7 @@ void lottup_events_tick(int64_t now)
     if (!events) return;
     static int ticks;
     if (ticks++ % SETTINGS_EVERY == 0) check_settings(now);
+    take_notes();
     for (int i = 0; i < W_COUNT; i++) {
         watch_t * w = &watches[i];
         bool value = current_value(i);
@@ -371,6 +415,7 @@ static const char * type_name(uint8_t type)
         case LOTTUP_EV_NO_SHARES:    return "noShares";
         case LOTTUP_EV_SETTING:      return "setting";
         case LOTTUP_EV_STALLED_DOMAIN: return "stalledDomain";
+        case LOTTUP_EV_TUNING:       return "tuning";
         default:                     return "unknown";
     }
 }
@@ -406,7 +451,13 @@ cJSON * lottup_events_json(void)
             cJSON_AddStringToObject(item, "reason", reason_name(e->reason));
             cJSON_AddNumberToObject(item, "offSeconds", e->off_seconds);
         }
-        if (e->text[0]) cJSON_AddStringToObject(item, "text", e->text);
+        if (e->type == LOTTUP_EV_TUNING) {
+            char text[LONG_TEXT_ROOM + 1] = "";
+            memcpy(text, (const char *) e + LONG_TEXT_AT, LONG_TEXT_ROOM);
+            cJSON_AddStringToObject(item, "text", text);
+        } else if (e->text[0]) {
+            cJSON_AddStringToObject(item, "text", e->text);
+        }
         if (e->type == LOTTUP_EV_SETTING) {
             cJSON_AddStringToObject(item, "name", e->name);
             cJSON_AddStringToObject(item, "from", e->from);

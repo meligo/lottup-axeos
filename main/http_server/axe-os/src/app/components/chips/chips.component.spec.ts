@@ -52,6 +52,15 @@ describe('ChipsComponent', () => {
     expect(miner.chips.map(c => c.state)).toEqual(['good', 'good', 'some']);
   });
 
+  it('shows the frequency and voltage each chip runs at', async () => {
+    remote = url => url === '/api/autotune' ? of({ chipOffsets: [-25, 0, 6.25], keepTuned: { errorTarget: 3 } }) : throwError(() => new Error('unreachable'));
+    const fixture = create(info([asic(1000), asic(1000), asic(1000)], { frequency: 675, coreVoltage: 1175 }));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    fixture.detectChanges();
+    const lines = Array.from(fixture.nativeElement.querySelectorAll('[data-testid="chip-settings"]')).map((e: any) => e.textContent.replace(/\s+/g, ' ').trim());
+    expect(lines).toEqual(['650 MHz (-25) · 1175 mV', '675 MHz · 1175 mV', '681.25 MHz (+6.25) · 1175 mV']);
+  });
+
   it('averages over a minute and starts over at a new frequency', () => {
     const c = create(info([asic(0)])).componentInstance;
     const now = Date.now();

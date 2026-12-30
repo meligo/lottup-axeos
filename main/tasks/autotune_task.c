@@ -16,6 +16,7 @@
 #include "nvs_config.h"
 #include "lottup_alerts.h"
 #include "lottup_config.h"
+#include "lottup_events.h"
 #include "lottup_health.h"
 #include "lottup_schedule.h"
 #include "lottup_quiet.h"
@@ -819,6 +820,19 @@ pick:
     char msg[96];
     snprintf(msg, sizeof(msg), "Done. Applied %u MHz / %u mV (%.0f GH/s valid, %.1f J/TH).",
              b->freq, b->mv, valid_hashrate(b), joules_per_th(b));
+    {
+        char note[116];
+        int len = snprintf(note, sizeof(note), "Autotune: %u MHz / %u mV, %.0f GH/s valid, %.1f J/TH", b->freq, b->mv, valid_hashrate(b), joules_per_th(b));
+        lottup_events_note_tuning(note);
+        if (per_chip) {
+            load_chips();
+            len = snprintf(note, sizeof(note), "Autotune, chips in MHz:");
+            for (int i = 0; i < chip_count() && len < (int) sizeof(note); i++) {
+                len += snprintf(note + len, sizeof(note) - len, " %g", b->freq + chip_steps[i] * CHIP_STEP_MHZ);
+            }
+            lottup_events_note_tuning(note);
+        }
+    }
     xSemaphoreTake(lock, portMAX_DELAY);
     at.best_index = best;
     xSemaphoreGive(lock);
@@ -1031,8 +1045,9 @@ static void kt_chips_forget(void)
     kc.before_count = 0;
 }
 
-static void kt_chips_say(const char * text, bool alert)
+static void kt_chips_say(const char * text, bool alert, bool diary)
 {
+    if (diary) lottup_events_note_tuning(text);
     snprintf(kt.last_action, sizeof(kt.last_action), "%s", text);
     ESP_LOGI(TAG, "Keep tuned: %s", kt.last_action);
     if (alert && lottup_alerts_autotune_enabled()) lottup_alerts_send(LOTTUP_ALERT_INFO, "Keep tuned", kt.last_action);
@@ -1086,7 +1101,7 @@ static bool kt_tune_chips(const chip_samples_t * window, float target, bool head
                 if (kt.chip_bad[i] == 2) {
                     char text[160];
                     snprintf(text, sizeof(text), "Chip %d: %.1f%% errors at its lowest step (%g MHz). Run autotune again", i + 1, error_pct[i], freq + steps[i] * CHIP_STEP_MHZ);
-                    kt_chips_say(text, true);
+                    kt_chips_say(text, true, true);
                 }
             } else if (kt.chip_bad[i] >= 2) {
                 kt.chip_bad[i] = 0;
@@ -1104,7 +1119,7 @@ static bool kt_tune_chips(const chip_samples_t * window, float target, bool head
         kc.before_count = 0;
         store_chips(steps, false);
         what[0] = (char) toupper((unsigned char) what[0]);
-        kt_chips_say(what, true);
+        kt_chips_say(what, true, true);
         return single_chips;
     }
 
@@ -1150,7 +1165,7 @@ static bool kt_tune_chips(const chip_samples_t * window, float target, bool head
             }
             store_chips(steps, false);
         }
-        kt_chips_say(text, keep);
+        kt_chips_say(text, keep, true);
         kc.active = false;
         kc.before_count = 0;
         return single_chips;
@@ -1196,7 +1211,7 @@ static bool kt_tune_chips(const chip_samples_t * window, float target, bool head
     if (down >= 0 && up >= 0) snprintf(text, sizeof(text), "Trying chip %d down to %g MHz and chip %d up to %g MHz", down + 1, f_down, up + 1, f_up);
     else if (down >= 0) snprintf(text, sizeof(text), "Trying chip %d down to %g MHz", down + 1, f_down);
     else snprintf(text, sizeof(text), "Trying chip %d up to %g MHz", up + 1, f_up);
-    kt_chips_say(text, false);
+    kt_chips_say(text, false, false);
     return single_chips;
 }
 
@@ -1206,6 +1221,7 @@ static void kt_set(uint16_t freq, uint16_t mv, const char * why)
     kt.last_freq = freq;
     kt.last_mv = mv;
     snprintf(kt.last_action, sizeof(kt.last_action), "%s: now %u MHz / %u mV", why, freq, mv);
+    lottup_events_note_tuning(kt.last_action);
     ESP_LOGI(TAG, "Keep tuned: %s", kt.last_action);
     if (lottup_alerts_autotune_enabled()) lottup_alerts_send(LOTTUP_ALERT_INFO, "Keep tuned", kt.last_action);
 }

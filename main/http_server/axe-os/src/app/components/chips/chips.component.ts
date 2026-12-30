@@ -28,6 +28,7 @@ const OFF_PERCENT = 5;
 const DEFAULT_ERROR_TARGET = 3;   // %, what autotune aims for unless the owner chose otherwise
 const SWARM_DATA = 'SWARM_DATA';   // written by the Swarm page
 const OTHERS_EVERY_MS = 5000;
+const TUNING_EVERY_MS = 60000;
 
 /** The chips of one miner. */
 export class MinerChips {
@@ -37,6 +38,8 @@ export class MinerChips {
   public unreachable = false;
   /** The miner's own error target in %: errors up to it are good, over twice it are many. */
   public errorTarget = DEFAULT_ERROR_TARGET;
+  /** How far each chip runs from the miner's frequency, in MHz. Empty on a board with one frequency for all. */
+  public offsets: number[] = [];
 
   private samples: ISample[] = [];
   private frequency?: number;
@@ -69,6 +72,11 @@ export class MinerChips {
         : error > this.errorTarget * 2 ? 'errors' : error > this.errorTarget ? 'some' : 'good';
       return { hashrate, percent, error, state, domains: (asic.domains ?? []).map((_, d) => mean(s => s.chips[i].domains[d] ?? 0)) };
     });
+  }
+
+  /** The frequency a chip runs at. */
+  chipFrequency(index: number): number {
+    return (this.info?.frequency ?? 0) + (this.offsets[index] ?? 0);
   }
 
   get goodCount(): number {
@@ -106,12 +114,17 @@ export class ChipsComponent implements OnDestroy {
     const others = this.swarmMiners();
     this.miners.push(...others);
     // Each miner is judged against its own error target
-    for (const miner of this.miners) {
-      http.get<any>(`${miner.url}/api/autotune`).pipe(timeout(4000), catchError(() => of(undefined)), takeUntil(this.destroy$)).subscribe(status => {
-        const target = Number(status?.keepTuned?.errorTarget);
-        if (target >= 0.5 && target <= 10) miner.errorTarget = target;
-      });
-    }
+    // and shown with its own frequency per chip, which Keep tuned may change
+    timer(0, TUNING_EVERY_MS).pipe(
+      exhaustMap(() => forkJoin(this.miners.map(m =>
+        http.get<any>(`${m.url}/api/autotune`).pipe(timeout(4000), catchError(() => of(undefined)))))),
+      takeUntil(this.destroy$),
+    ).subscribe(all => all.forEach((status, i) => {
+      if (!status) return;
+      const target = Number(status.keepTuned?.errorTarget);
+      if (target >= 0.5 && target <= 10) this.miners[i].errorTarget = target;
+      this.miners[i].offsets = Array.isArray(status.chipOffsets) ? status.chipOffsets.map(Number) : [];
+    }));
     if (others.length) {
       timer(0, OTHERS_EVERY_MS).pipe(
         exhaustMap(() => forkJoin(others.map(m =>

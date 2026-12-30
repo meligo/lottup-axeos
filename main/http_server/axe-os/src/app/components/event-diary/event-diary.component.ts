@@ -9,7 +9,7 @@ export interface IEvent {
   type: string;
   reason?: string;      // boot: why it started
   offSeconds?: number;  // boot: how long it was off, if long
-  text?: string;        // updated: the new version
+  text?: string;        // updated: the new version; tuning: what autotune or Keep tuned did
   name?: string;        // setting: which one
   from?: string;        // setting: its value before and after; both empty for a secret
   to?: string;
@@ -72,6 +72,7 @@ export class EventDiaryComponent implements OnDestroy {
   describe(e: IEvent): string {
     if (e.type === 'boot') return BOOT[e.reason ?? ''] ?? BOOT['other'];
     if (e.type === 'updated') return `Now running ${e.text}`;
+    if (e.type === 'tuning') return e.text ?? '';
     if (e.type === 'setting') {
       const value = (v?: string) => !v ? 'empty' : v.length >= VALUE_ROOM ? v + '…' : v;
       return e.from || e.to ? `Setting changed: ${e.name} from ${value(e.from)} to ${value(e.to)}` : `Setting changed: ${e.name}`;
