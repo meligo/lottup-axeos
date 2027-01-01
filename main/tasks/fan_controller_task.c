@@ -106,9 +106,11 @@ void FAN_CONTROLLER_task(void * pvParameters)
                         raw_temp = power_management->chip_temp_avg;
                     }
                     
-                    // Both fans follow the hottest part. The regulator may run 10 °C
-                    // warmer than the ASICs (as in ESP-Miner-NerdQAxePlus).
-                    if (GLOBAL_STATE->DEVICE_CONFIG.TPS53667) {
+                    // The fan follows the hottest part. The regulator may run 10 °C
+                    // warmer than the ASICs (as in ESP-Miner-NerdQAxePlus). On every
+                    // board: a well-cooled chip otherwise leaves the fan at its minimum
+                    // while the regulator overheats.
+                    if (power_management->vr_temp > 0) {
                         raw_temp = fmaxf(raw_temp, power_management->vr_temp - 10.0f);
                     }
 
