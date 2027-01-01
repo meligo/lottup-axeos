@@ -30,4 +30,10 @@ void POWER_MANAGEMENT_fault(GlobalState * GLOBAL_STATE, const char * reason);
 
 void POWER_MANAGEMENT_task(void * pvParameters);
 
+// Asks for the ASICs to be powered down and set up again, without restarting the
+// miner: a hashing domain that fell silent only comes back that way. Done on the
+// task's next round; `pending` is true until it has finished.
+void POWER_MANAGEMENT_restart_asic(void);
+bool POWER_MANAGEMENT_restart_asic_pending(void);
+
 #endif

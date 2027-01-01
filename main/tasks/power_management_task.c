@@ -174,6 +174,18 @@ static esp_err_t start_guard(GlobalState * GLOBAL_STATE)
     return esp_timer_start_periodic(timer, 1000000);
 }
 
+static volatile bool asic_restart_wanted;
+
+void POWER_MANAGEMENT_restart_asic(void)
+{
+    asic_restart_wanted = true;
+}
+
+bool POWER_MANAGEMENT_restart_asic_pending(void)
+{
+    return asic_restart_wanted;
+}
+
 static void mining_stop(GlobalState * GLOBAL_STATE)
 {
     ESP_LOGI(TAG, "Stopping mining");
@@ -348,6 +360,14 @@ void POWER_MANAGEMENT_task(void * pvParameters)
         } else if (!wants_stop && is_paused) {
             mining_start(GLOBAL_STATE);
             is_paused = false;
+        }
+        if (asic_restart_wanted) {
+            if (!is_paused) {
+                ESP_LOGW(TAG, "Setting the ASICs up again");
+                mining_stop(GLOBAL_STATE);
+                mining_start(GLOBAL_STATE);
+            }
+            asic_restart_wanted = false;
         }
 
         // If we've paused or have a hardware fault, skip doing anything else

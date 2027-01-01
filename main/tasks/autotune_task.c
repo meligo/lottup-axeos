@@ -14,6 +14,8 @@
 #include "autotune_task.h"
 #include "global_state.h"
 #include "nvs_config.h"
+#include "power_management_task.h"
+#include "vcore.h"
 #include "lottup_alerts.h"
 #include "lottup_config.h"
 #include "lottup_events.h"
@@ -32,7 +34,12 @@ static const char * TAG = "autotune";
 #define MEASURE_S              240
 #define SAMPLE_EVERY_S         5
 #define MIN_ERROR_IMPROVEMENT  0.5f // stop raising voltage below this gain
-#define MAX_RESULTS            48
+#define MAX_RESULTS            56
+#define COARSE_RESULTS         35   // the search stops here: the rest is for fine tuning, confirming and the chips
+#define POWER_OVER_S           5    // a power reading over the limit counts after this many seconds in a row
+#define CONFIRM_SLACK          0.5f // a confirmation may read this much over the error target
+#define CLOSE_CALL             0.005f // a step that wins by less is measured a second time
+#define OUTLIER_TRIES          6    // times the search may slow single chips instead of raising the voltage
 #define REFINE_STEP_MHZ        6    // the PLL rounds to the nearest reachable step
 #define REFINE_STEPS           3
 #define REFINE_STEP_MV         12
@@ -50,12 +57,14 @@ static const char * TAG = "autotune";
 #define KT_KEY_CHIPS  "kt_chips"   // per-chip steps, like "0,1,-2,0"
 #define AT_KEY_TABLE  "at_table"   // the measurements of the last full run
 #define KT_KEY_WEEK   "kt_week"    // what Keep tuned did on each of the last 7 days
+#define KT_KEY_MV_TOP "kt_mv_top"         // the highest voltage of the run's window, 0 when it had none
 #define KT_KEY_CHIPS_TOP "kt_chips_top"   // the steps autotune found: Keep tuned never goes above them
 
 // Per-chip frequency: after the common point is found, each chip moves a few
 // small steps up or down on its own.
 #define CHIP_STEP_MHZ      6.25f
 #define CHIP_MAX_STEPS     4       // at most 25 MHz away from the common frequency
+#define KT_CHIP_LOW_STEPS  8       // Keep tuned may take a chip with many errors this far down: 50 MHz
 #define CHIP_ROUNDS        6
 
 // Bounds for user-supplied limits. The power management task already throttles
@@ -140,7 +149,7 @@ static void load_chips(void)
     const char * p = saved;
     for (int i = 0; i < AUTOTUNE_MAX_CHIPS && *p; i++) {
         long steps = strtol(p, (char **) &p, 10);
-        if (steps < -CHIP_MAX_STEPS || steps > CHIP_MAX_STEPS) steps = 0;
+        if (steps < -KT_CHIP_LOW_STEPS || steps > CHIP_MAX_STEPS) steps = 0;
         chip_steps[i] = (int8_t) steps;
         if (steps) chip_generation = 1;
         if (*p == ',') p++;
@@ -205,6 +214,53 @@ static void sample_chips(chip_samples_t * samples)
     pthread_mutex_unlock(&monitor->lock);
 }
 
+// A BM13xx has several hashing domains. Pushed too far, one of them stops
+// hashing and only comes back when the chip is set up again. A silent domain
+// makes no errors either, so the error rate does not show it.
+#define MAX_DOMAINS        8
+#define SILENT_SHARE       0.15f   // of what a domain should give
+#define ASIC_RESTART_S     90
+
+// How many domains are silent now; `silent`, when given, counts it for each one.
+static int silent_domains(uint8_t silent[AUTOTUNE_MAX_CHIPS][MAX_DOMAINS])
+{
+    HashrateMonitorModule * monitor = &GLOBAL_STATE->HASHRATE_MONITOR_MODULE;
+    int domains = GLOBAL_STATE->DEVICE_CONFIG.family.asic.hash_domains;
+    float expected = GLOBAL_STATE->POWER_MANAGEMENT_MODULE.expected_hashrate;
+    if (!monitor->is_initialized || domains < 2 || domains > MAX_DOMAINS || expected <= 0) return 0;
+    float floor = expected / chip_count() / domains * SILENT_SHARE;
+    int found = 0;
+    pthread_mutex_lock(&monitor->lock);
+    for (int i = 0; i < chip_count(); i++) {
+        for (int j = 0; j < domains; j++) {
+            if (monitor->domain_measurements[i][j].hashrate >= floor) continue;
+            found++;
+            if (silent) silent[i][j]++;
+        }
+    }
+    pthread_mutex_unlock(&monitor->lock);
+    return found;
+}
+
+static void set_message(const char * msg);
+
+// Powers the chips down and sets them up again at the point just applied.
+// False when they did not come back.
+static bool restart_asic(void)
+{
+    set_message("A part of the chip stopped hashing: setting the chip up again");
+    POWER_MANAGEMENT_restart_asic();
+    for (int s = 0; s < ASIC_RESTART_S; s++) {
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        if (stop_requested) return true;
+        if (!POWER_MANAGEMENT_restart_asic_pending() && GLOBAL_STATE->ASIC_initalized) {
+            if (chip_count() > 1) set_chips(chip_steps);   // the chips are back on the common frequency
+            return true;
+        }
+    }
+    return false;
+}
+
 typedef enum { STEP_OK, STEP_LIMIT, STEP_STOP, STEP_ABORT } step_outcome_t;
 
 static float valid_hashrate(const autotune_result_t * r)
@@ -252,10 +308,69 @@ static bool settings_changed_by_user(uint16_t freq, uint16_t mv)
 // Returns NULL if all limits are respected, otherwise a short reason.
 // `coming_down`: the miner has just been set lower, so temperature and power over
 // the limit still belong to the previous point and are not counted yet.
+// The power limit counts in whole watts: 33 W allows anything under 34 W. The
+// readings wobble by a few tenths, and the limit is 80% of the supply's rating.
+static bool over_power(float power, float max_power)
+{
+    return power >= floorf(max_power) + 1.0f;
+}
+
+static int power_over_s;   // seconds in a row the power read over the limit
+static int current_over_s; // the same for the regulator's output current
+
+#define CURRENT_SHARE   0.9f   // of the regulator's warning level: the search stays under it
+#define VR_RISE_LOOK_S  300    // a regulator still heating up is judged by where it will be this much later
+
+static bool has_window(const autotune_params_t * p)
+{
+    return p->freq_min || p->freq_max || p->mv_min || p->mv_max;
+}
+
+// The range a run may use. Without a window it ends at the board's standard
+// range; a window can open the rest, never more than the board allows.
+static void search_range(const autotune_params_t * p, uint16_t * freq_lo, uint16_t * freq_hi, uint16_t * mv_lo, uint16_t * mv_hi)
+{
+    const AsicConfig * asic = &GLOBAL_STATE->DEVICE_CONFIG.family.asic;
+    uint16_t board_flo, board_fhi, board_vlo, board_vhi;
+    options_range(asic->frequency_options, &board_flo, &board_fhi);
+    options_range(asic->voltage_options, &board_vlo, &board_vhi);
+    *freq_lo = board_flo; *freq_hi = board_fhi; *mv_lo = board_vlo; *mv_hi = board_vhi;
+    if (asic->autotune_frequency_max && asic->autotune_frequency_max < *freq_hi && !p->freq_max) *freq_hi = asic->autotune_frequency_max;
+    if (asic->autotune_voltage_max && asic->autotune_voltage_max < *mv_hi && !p->mv_max) *mv_hi = asic->autotune_voltage_max;
+    if (p->freq_min) *freq_lo = p->freq_min < board_flo ? board_flo : p->freq_min;
+    if (p->freq_max) *freq_hi = p->freq_max > board_fhi ? board_fhi : p->freq_max;
+    if (p->mv_min) *mv_lo = p->mv_min < board_vlo ? board_vlo : p->mv_min;
+    if (p->mv_max) *mv_hi = p->mv_max > board_vhi ? board_vhi : p->mv_max;
+}
+
+// A narrow window is searched in smaller steps: about eight across it.
+static uint16_t window_step(uint16_t span, uint16_t fine, uint16_t coarse)
+{
+    uint16_t step = (uint16_t) ((span / 8 / fine) * fine);
+    return step < fine ? fine : step > coarse ? coarse : step;
+}
+
 static const char * check_limits(char * buf, size_t len, bool coming_down)
 {
     PowerManagementModule * pm = &GLOBAL_STATE->POWER_MANAGEMENT_MODULE;
     float temp = fmaxf(pm->chip_temp_avg, pm->chip_temp2_avg);
+    // One reading over the limit is not the miner drawing too much: it has to
+    // last, or be well over. The average of the measurement is checked as well.
+    bool power_over = false;
+    if (coming_down || !over_power(pm->power, at.params.max_power)) {
+        power_over_s = 0;
+    } else {
+        power_over = ++power_over_s >= POWER_OVER_S || pm->power > at.params.max_power * 1.05f;
+    }
+
+    // The regulator shuts the miner down at its own current limit: stay well under it.
+    float current_max = VCORE_get_iout_warn() * CURRENT_SHARE;
+    bool current_over = false;
+    if (current_max <= 0 || coming_down || pm->current / 1000.0f <= current_max) {
+        current_over_s = 0;
+    } else {
+        current_over = ++current_over_s >= POWER_OVER_S;
+    }
 
     if (pm->chip_temp_avg <= 0) {
         snprintf(buf, len, "invalid ASIC temperature reading");
@@ -263,8 +378,10 @@ static const char * check_limits(char * buf, size_t len, bool coming_down)
         snprintf(buf, len, "ASIC %.1f C > %.0f C", temp, at.params.max_temp);
     } else if (!coming_down && pm->vr_temp > at.params.max_vr_temp) {
         snprintf(buf, len, "VR %.1f C > %.0f C", pm->vr_temp, at.params.max_vr_temp);
-    } else if (!coming_down && pm->power > at.params.max_power) {
+    } else if (power_over) {
         snprintf(buf, len, "power %.1f W > %.0f W", pm->power, at.params.max_power);
+    } else if (current_over) {
+        snprintf(buf, len, "current %.1f A > %.1f A", pm->current / 1000.0f, current_max);
     } else if (GLOBAL_STATE->DEVICE_CONFIG.TPS53667 && pm->power <= 0) {
         snprintf(buf, len, "invalid power reading");
     } else if (GLOBAL_STATE->DEVICE_CONFIG.TPS53667 && pm->voltage < MIN_INPUT_MV) {
@@ -304,13 +421,25 @@ static step_outcome_t run_point(uint16_t freq, uint16_t mv, int measure_s, autot
     at.cur_mv = mv;
     xSemaphoreGive(lock);
 
+    // A domain left silent by the point before would spoil this measurement too
+    if (silent_domains(NULL) > 0 && !restart_asic()) {
+        strlcpy(r->note, "the ASIC did not come back", sizeof(r->note));
+        return STEP_ABORT;
+    }
+
+    static uint8_t silent[AUTOTUNE_MAX_CHIPS][MAX_DOMAINS];
+    memset(silent, 0, sizeof(silent));
+    int silent_checks = 0;
+
     char msg[96];
     snprintf(msg, sizeof(msg), "Testing %u MHz / %u mV", freq, mv);
     set_message(msg);
 
     float hr_sum[MAX_SAMPLES], err_sum[MAX_SAMPLES], pw_sum[MAX_SAMPLES];
+    float vr_first = 0, vr_last = 0;
     if (measure_s > CONFIRM_S) measure_s = CONFIRM_S;
     int samples = 0;
+    power_over_s = 0;
 
     for (int phase = 0; phase < 2; phase++) {
         int duration = phase == 0 ? SETTLE_S : measure_s;
@@ -345,12 +474,19 @@ static step_outcome_t run_point(uint16_t freq, uint16_t mv, int measure_s, autot
                 PowerManagementModule * pm = &GLOBAL_STATE->POWER_MANAGEMENT_MODULE;
                 r->temp = fmaxf(r->temp, fmaxf(pm->chip_temp_avg, pm->chip_temp2_avg));
                 r->vr_temp = fmaxf(r->vr_temp, pm->vr_temp);
+                if (s == 1) vr_first = pm->vr_temp;
+                vr_last = pm->vr_temp;
                 if (s % SAMPLE_EVERY_S == 0 && samples < MAX_SAMPLES) {
                     hr_sum[samples] = GLOBAL_STATE->SYSTEM_MODULE.current_hashrate;
                     err_sum[samples] = GLOBAL_STATE->SYSTEM_MODULE.error_percentage;
                     pw_sum[samples] = pm->power;
                     samples++;
-                    if (chip_samples) sample_chips(chip_samples);
+                    if (s > measure_s / 2) {
+                        silent_domains(silent);
+                        silent_checks++;
+                    }
+                    // The chips over the same part of the window as the averages below
+                    if (chip_samples && s > measure_s / 4) sample_chips(chip_samples);
                 }
             }
         }
@@ -371,11 +507,44 @@ static step_outcome_t run_point(uint16_t freq, uint16_t mv, int measure_s, autot
     r->hashrate /= n;
     r->error_pct /= n;
     r->power /= n;
-    r->ok = true;
+    // Domains silent through the second half of the measurement: that share of the
+    // chips is not hashing, which counts as errors so the search adds voltage.
+    int gone = 0, domains = GLOBAL_STATE->DEVICE_CONFIG.family.asic.hash_domains;
+    for (int i = 0; i < chip_count(); i++) {
+        for (int j = 0; j < MAX_DOMAINS; j++) {
+            if (silent_checks > 0 && silent[i][j] * 2 > silent_checks) gone++;
+        }
+    }
+    if (gone > 0 && domains > 0) {
+        r->error_pct = fmaxf(r->error_pct, 100.0f * gone / (chip_count() * domains));
+        snprintf(r->note, sizeof(r->note), "%d part%s silent", gone, gone > 1 ? "s" : "");
+        ESP_LOGW(TAG, "%u MHz / %u mV: %d hashing domain(s) silent", freq, mv, gone);
+    }
+    bool all_hashing = gone == 0;
+    // A regulator without cooling of its own heats up for many minutes. One that is
+    // still climbing is judged by where it is heading, not by where it is now.
+    float vr_ahead = vr_last + (vr_last - vr_first) * VR_RISE_LOOK_S / measure_s;
+    if (measure_s > 0 && vr_last > vr_first && vr_ahead > at.params.max_vr_temp) {
+        snprintf(r->note, sizeof(r->note), "VR rising to %.0f C", vr_ahead);
+        return STEP_LIMIT;
+    }
+    if (over_power(r->power, at.params.max_power)) {
+        snprintf(r->note, sizeof(r->note), "power %.1f W > %.0f W", r->power, at.params.max_power);
+        return STEP_LIMIT;
+    }
+    r->ok = all_hashing;   // a point with a silent domain is never settled on
 
     ESP_LOGI(TAG, "%u MHz / %u mV: %.1f GH/s, error %.2f%%, valid %.1f GH/s, %.1f W, %.2f J/TH, ASIC %.1f C, VR %.1f C",
              freq, mv, r->hashrate, r->error_pct, valid_hashrate(r), r->power, joules_per_th(r), r->temp, r->vr_temp);
     return STEP_OK;
+}
+
+// After an abort the old settings come back, except when the owner changed them
+// or the firmware's own protection (overheat) has taken over.
+static bool restore_after(const char * note)
+{
+    return strcmp(note, "mining was paused") == 0 || strcmp(note, "no samples") == 0
+        || strcmp(note, "hardware fault") == 0 || strcmp(note, "the ASIC stopped") == 0;
 }
 
 static autotune_result_t * add_result(void)
@@ -390,6 +559,7 @@ static void finish(autotune_state_t state, const char * msg, bool restore)
     if (restore) {
         apply_point(at.orig_freq, at.orig_mv);
         set_chips(at.orig_chips);
+        if (silent_domains(NULL) > 0) restart_asic();
     }
     nvs_config_set_bool(NVS_CONFIG_AUTOTUNE_ACTIVE, false);
     if (state != STATE_STOPPED && lottup_alerts_autotune_enabled()) {
@@ -428,9 +598,7 @@ static bool extra_point(uint16_t freq, uint16_t mv, int measure_s, const char * 
     if (*outcome == STEP_ABORT) {
         char msg[96];
         snprintf(msg, sizeof(msg), "Aborted: %s", r->note);
-        bool restore = strcmp(r->note, "mining was paused") == 0 || strcmp(r->note, "no samples") == 0
-                       || strcmp(r->note, "hardware fault") == 0;
-        finish(STATE_ABORTED, msg, restore);
+        finish(STATE_ABORTED, msg, restore_after(r->note));
         return false;
     }
     return true;
@@ -509,7 +677,7 @@ static int table_pick(const saved_table_t * table, const autotune_params_t * par
     int best = -1;
     for (int i = 0; i < table->count; i++) {
         const autotune_result_t * r = &table->rows[i];
-        if (!r->ok || r->power > params->max_power || r->temp > params->max_temp || r->vr_temp > params->max_vr_temp
+        if (!r->ok || over_power(r->power, params->max_power) || r->temp > params->max_temp || r->vr_temp > params->max_vr_temp
             || r->error_pct > params->error_target) continue;
         if (best < 0) {
             best = i;
@@ -552,28 +720,123 @@ static void save_table(int best)
     free(text);
 }
 
-static bool better(const autotune_result_t * a, const autotune_result_t * b)
+// A point the run may settle on: measured, and inside the error target.
+static bool usable(const autotune_result_t * r, float target)
 {
-    return at.params.profile == AUTOTUNE_PROFILE_EFFICIENCY ? joules_per_th(a) < joules_per_th(b)
-                                                           : valid_hashrate(a) > valid_hashrate(b);
+    return r->ok && r->error_pct <= target;
+}
+
+// The best point for the profile among those inside the error target. When
+// nothing got inside it, the point with the fewest errors. -1 for none.
+static int pick_best(const autotune_result_t * rows, int count, float target, bool efficiency, const bool * skip)
+{
+    int best = -1, cleanest = -1;
+    for (int i = 0; i < count; i++) {
+        const autotune_result_t * r = &rows[i];
+        if (!r->ok || (skip && skip[i])) continue;
+        if (cleanest < 0 || r->error_pct < rows[cleanest].error_pct) cleanest = i;
+        if (!usable(r, target)) continue;
+        if (best < 0 || (efficiency ? joules_per_th(r) < joules_per_th(&rows[best]) : valid_hashrate(r) > valid_hashrate(&rows[best]))) best = i;
+    }
+    return best >= 0 ? best : cleanest;
+}
+
+// By how much a beats b for the profile, as a share: 0.01 is one percent better.
+static float margin(const autotune_result_t * a, const autotune_result_t * b, bool efficiency)
+{
+    if (efficiency) {
+        float ja = joules_per_th(a), jb = joules_per_th(b);
+        if (!isfinite(ja)) return -1;
+        return isfinite(jb) && jb > 0 ? (jb - ja) / jb : 1;
+    }
+    float vb = valid_hashrate(b);
+    return vb > 0 ? (valid_hashrate(a) - vb) / vb : 1;
+}
+
+// The frequency that draws about the same power at a lower voltage (power goes
+// with the voltage squared times the frequency), rounded down to a PLL step.
+static uint16_t trade_freq(uint16_t freq, uint16_t mv, uint16_t lower_mv, uint16_t freq_hi)
+{
+    float ratio = (float) mv / lower_mv;
+    int steps = (int) ((freq * ratio * ratio - freq) / REFINE_STEP_MHZ);
+    int out = freq + steps * REFINE_STEP_MHZ;
+    return (uint16_t) (out > freq_hi ? freq_hi : out);
+}
+
+// Errors on a few chips are not the voltage's fault: those chips go a step
+// slower, two when they are far over. Returns how many were slowed: 0 when it
+// is most of the chips, or when the others aren't inside the target either.
+static int slow_outliers(const chip_samples_t * s, int count, float target, int8_t * steps)
+{
+    int bad = 0, seen = 0, moved = 0;
+    double rest_hashrate = 0, rest_errors = 0;
+    int8_t down[AUTOTUNE_MAX_CHIPS] = {0};
+    for (int i = 0; i < count; i++) {
+        if (s->hashrate[i] <= 0) continue;
+        seen++;
+        float error_pct = (float) (s->errors[i] / s->hashrate[i] * 100.0);
+        if (error_pct > target * 2) {
+            bad++;
+            if (steps[i] - 2 >= -CHIP_MAX_STEPS && error_pct > target * 4) down[i] = 2;
+            else if (steps[i] > -CHIP_MAX_STEPS) down[i] = 1;
+        } else {
+            rest_hashrate += s->hashrate[i];
+            rest_errors += s->errors[i];
+        }
+    }
+    if (!bad || bad * 2 > seen || rest_hashrate <= 0 || rest_errors / rest_hashrate * 100.0 > target) return 0;
+    for (int i = 0; i < count; i++) {
+        if (!down[i]) continue;
+        steps[i] -= down[i];
+        moved++;
+    }
+    return moved;
+}
+
+static bool extra_point(uint16_t freq, uint16_t mv, int measure_s, const char * label, int * out, step_outcome_t * outcome);
+
+// Whether the point just measured takes the place of the best one. A narrow
+// win is measured a second time first: one window can't tell points that close
+// apart. 1 = it wins (*idx is then the measurement to go by), 0 = it doesn't,
+// -1 = the run has ended.
+static int challenger(int * idx, int best, step_outcome_t outcome)
+{
+    bool efficiency = at.params.profile == AUTOTUNE_PROFILE_EFFICIENCY;
+    float target = at.params.error_target;
+    if (*idx < 0 || outcome != STEP_OK || !usable(&at.results[*idx], target)) return 0;
+    float won = margin(&at.results[*idx], &at.results[best], efficiency);
+    if (won <= 0) return 0;
+    if (won >= CLOSE_CALL) return 1;
+    int again;
+    step_outcome_t second;
+    if (!extra_point(at.results[*idx].freq, at.results[*idx].mv, MEASURE_S, "measured again", &again, &second)) return -1;
+    if (again < 0 || second != STEP_OK || !usable(&at.results[again], target)
+        || margin(&at.results[again], &at.results[best], efficiency) <= 0) return 0;
+    *idx = again;
+    return 1;
 }
 
 // Gives each chip its own frequency around the point the run settled on: a chip
 // that makes too many errors goes a step down, one with room to spare a step up.
-// first holds what the chips did during the confirmation, or is NULL.
+// first holds what the chips did during the confirmation. Only steps that were
+// measured, and that didn't cost the miner as a whole, are left in place;
+// *final gets what the miner gave with them.
 // Returns false if the run has ended (stopped or aborted).
-static bool tune_chips(const autotune_result_t * point, uint16_t freq_hi, const chip_samples_t * first)
+static bool tune_chips(const autotune_result_t * point, uint16_t freq_lo, uint16_t freq_hi, const chip_samples_t * first, autotune_result_t * final)
 {
     static chip_samples_t samples;
-    int8_t steps[AUTOTUNE_MAX_CHIPS] = {0};
-    int8_t before[AUTOTUNE_MAX_CHIPS] = {0};
+    bool efficiency = at.params.profile == AUTOTUNE_PROFILE_EFFICIENCY;
+    int8_t steps[AUTOTUNE_MAX_CHIPS], kept[AUTOTUNE_MAX_CHIPS];
     bool no_higher[AUTOTUNE_MAX_CHIPS] = {false};
     int count = chip_count();
-    float start_valid = valid_hashrate(point);
-    float last_valid = start_valid;
+    load_chips();
+    memcpy(steps, chip_steps, sizeof(steps));
+    memcpy(kept, steps, sizeof(kept));   // the confirmation ran with these
+    autotune_result_t top = *point;      // the best the miner gave so far
+    *final = *point;
 
     for (int round = 0; round < CHIP_ROUNDS; round++) {
-        if (round == 0 && first) {
+        if (round == 0) {
             samples = *first;
         } else {
             memset(&samples, 0, sizeof(samples));
@@ -583,31 +846,31 @@ static bool tune_chips(const autotune_result_t * point, uint16_t freq_hi, const 
             bool going = extra_point(point->freq, point->mv, MEASURE_S, "chip tuning", &idx, &outcome);
             chip_samples = NULL;
             if (!going) return false;
-            if (outcome != STEP_OK || idx < 0) {
-                // A limit was reached (or the table is full): take back the last steps up
-                for (int i = 0; i < count; i++) {
-                    if (steps[i] > before[i]) steps[i] = before[i];
-                }
-                set_chips(steps);
+            if (outcome != STEP_OK || idx < 0) break;   // a limit, or the table is full
+            // Fewer errors on a chip are worth a tie, not a loss for the whole miner
+            float won = margin(&at.results[idx], &top, efficiency);
+            if (won < -0.005f) {
+                ESP_LOGI(TAG, "Chip steps gave %.0f GH/s valid against %.0f GH/s: not kept", valid_hashrate(&at.results[idx]), valid_hashrate(&top));
                 break;
             }
-            last_valid = valid_hashrate(&at.results[idx]);
+            memcpy(kept, steps, sizeof(kept));
+            *final = at.results[idx];
+            if (won > 0) top = at.results[idx];
         }
+        if (round == CHIP_ROUNDS - 1) break;   // another change could not be measured any more
 
         bool moved = false;
-        bool last_round = round == CHIP_ROUNDS - 1;
-        memcpy(before, steps, sizeof(before));
         for (int i = 0; i < count; i++) {
             if (samples.hashrate[i] <= 0) continue;
             float error_pct = (float) (samples.errors[i] / samples.hashrate[i] * 100.0);
             ESP_LOGI(TAG, "Chip %d at %+d steps: error %.2f%%", i, steps[i], error_pct);
             if (error_pct > at.params.error_target) {
                 no_higher[i] = true;
-                if (steps[i] > -CHIP_MAX_STEPS) {
+                if (steps[i] > -CHIP_MAX_STEPS && point->freq + (steps[i] - 1) * CHIP_STEP_MHZ >= freq_lo) {
                     steps[i]--;
                     moved = true;
                 }
-            } else if (!last_round && !no_higher[i] && error_pct < at.params.error_target / 2 && steps[i] < CHIP_MAX_STEPS
+            } else if (!no_higher[i] && error_pct < at.params.error_target / 2 && steps[i] < CHIP_MAX_STEPS
                        && point->freq + (steps[i] + 1) * CHIP_STEP_MHZ <= freq_hi) {
                 steps[i]++;
                 moved = true;
@@ -617,10 +880,7 @@ static bool tune_chips(const autotune_result_t * point, uint16_t freq_hi, const 
         set_chips(steps);
     }
 
-    if (last_valid < start_valid * 0.99f) {
-        ESP_LOGI(TAG, "Per-chip frequencies gave %.0f GH/s against %.0f GH/s: not kept", last_valid, start_valid);
-        set_chips(NULL);
-    }
+    if (memcmp(kept, chip_steps, sizeof(kept))) set_chips(kept);
     return true;
 }
 
@@ -628,18 +888,37 @@ static void run(void)
 {
     const AsicConfig * asic = &GLOBAL_STATE->DEVICE_CONFIG.family.asic;
     uint16_t freq_lo, freq_hi, mv_lo, mv_hi;
-    options_range(asic->frequency_options, &freq_lo, &freq_hi);
-    options_range(asic->voltage_options, &mv_lo, &mv_hi);
+    search_range(&at.params, &freq_lo, &freq_hi, &mv_lo, &mv_hi);
 
     uint16_t freq = asic->default_frequency_mhz - START_FREQ_BELOW_MHZ;
     if (freq < freq_lo) freq = freq_lo;
     uint16_t mv = asic->default_voltage_mv - START_VOLT_BELOW_MV;
     if (mv < mv_lo) mv = mv_lo;
+    uint16_t freq_step = FREQUENCY_STEP_MHZ, mv_step = VOLTAGE_STEP_MV;
+    if (has_window(&at.params)) {
+        // The search starts at the bottom of the window and takes smaller steps in a narrow one
+        if (at.params.freq_min) freq = freq_lo;
+        if (at.params.mv_min) mv = mv_lo;
+        if (freq > freq_hi) freq = freq_hi;
+        if (mv > mv_hi) mv = mv_hi;
+        freq_step = window_step(freq_hi - freq, 2 * REFINE_STEP_MHZ, FREQUENCY_STEP_MHZ);
+        mv_step = window_step(mv_hi - mv, REFINE_STEP_MV, VOLTAGE_STEP_MV);
+    }
 
     ESP_LOGI(TAG, "Range %u-%u MHz, %u-%u mV, limits ASIC %.0f C, VR %.0f C, %.0f W, error target %.1f%%",
              freq_lo, freq_hi, mv_lo, mv_hi, at.params.max_temp, at.params.max_vr_temp, at.params.max_power, at.params.error_target);
 
     bool full_search = !at.params.quick && !at.params.from_table;
+    bool per_chip = at.params.per_chip && ASIC_has_chip_frequency(GLOBAL_STATE);
+    bool efficiency = at.params.profile == AUTOTUNE_PROFILE_EFFICIENCY;
+    float target = at.params.error_target;
+    static chip_samples_t chips_now;
+    static bool rejected[MAX_RESULTS];
+    memset(rejected, 0, sizeof(rejected));
+    int outlier_tries = OUTLIER_TRIES;
+    bool range_end = false;   // the search ran out of frequencies before it met a limit
+    bool below = false;       // the search went under the window to find a frequency that holds
+
     if (at.params.from_table) {
         // The last full run already measured what fits these limits: go there,
         // check that it still holds, then fine-tune and confirm as usual.
@@ -655,8 +934,8 @@ static void run(void)
             step_outcome_t outcome;
             int idx;
             if (!extra_point(table->rows[row].freq, table->rows[row].mv, MEASURE_S, "from the last run", &idx, &outcome)) return;
-            held = outcome == STEP_OK && idx >= 0 && at.results[idx].ok;
-            fit.max_power = table->rows[row].power - 0.1f;
+            held = outcome == STEP_OK && idx >= 0 && usable(&at.results[idx], target + CONFIRM_SLACK);
+            fit.max_power = floorf(table->rows[row].power) - 1.0f;   // only rows that drew a whole watt less
         }
         if (held) goto pick;
         // Nothing saved that fits, or it no longer holds (a warmer room, say): search.
@@ -665,6 +944,7 @@ static void run(void)
         at.params.from_table = false;
         xSemaphoreGive(lock);
         full_search = true;
+        if (ASIC_has_chip_frequency(GLOBAL_STATE)) set_chips(NULL);   // the search measures with all chips on the common frequency
     }
 
     if (at.params.quick) {
@@ -679,8 +959,14 @@ static void run(void)
         ESP_LOGI(TAG, "Quick re-tune from %u MHz / %u mV", f, v);
         step_outcome_t outcome;
         int idx;
-        for (int i = 0; i < 3; i++) {
-            if (!extra_point(f, v, MEASURE_S, i == 0 ? "starting point" : "more voltage", &idx, &outcome)) return;
+        bool raised = false;
+        int raises = 0;
+        for (int i = 0; i < 3 + OUTLIER_TRIES; i++) {
+            memset(&chips_now, 0, sizeof(chips_now));
+            chip_samples = per_chip ? &chips_now : NULL;
+            bool going = extra_point(f, v, MEASURE_S, raised ? "more voltage" : "starting point", &idx, &outcome);
+            chip_samples = NULL;
+            if (!going) return;
             if (i == 0 && outcome == STEP_LIMIT && idx >= 0) {
                 // The current settings are already over a limit, for instance after
                 // the power limit was lowered: search from the bottom instead.
@@ -689,29 +975,51 @@ static void run(void)
                 at.params.quick = false;
                 xSemaphoreGive(lock);
                 full_search = true;
+                if (ASIC_has_chip_frequency(GLOBAL_STATE)) set_chips(NULL);
                 break;
             }
-            if (outcome != STEP_OK || at.results[idx].error_pct <= at.params.error_target) break;
-            if (v + REFINE_STEP_MV > mv_hi) break;
+            if (outcome != STEP_OK || at.results[idx].error_pct <= target) break;
+            if (per_chip && outlier_tries > 0) {
+                int8_t steps[AUTOTUNE_MAX_CHIPS];
+                memcpy(steps, chip_steps, sizeof(steps));
+                if (slow_outliers(&chips_now, chip_count(), target, steps)) {
+                    outlier_tries--;
+                    set_chips(steps);
+                    strlcpy(at.results[idx].note, "chips slowed", sizeof(at.results[idx].note));
+                    continue;   // the same point again, without those chips' errors
+                }
+            }
+            if (v + REFINE_STEP_MV > mv_hi || raises >= 2) break;
             v += REFINE_STEP_MV;
+            raises++;
+            raised = true;
         }
         if (at.params.quick) goto pick;
     }
 
     bool limit_hit = false;
+    bool any_inside = false;   // some frequency got inside the error target
+    uint16_t board_flo, board_fhi;
+    options_range(asic->frequency_options, &board_flo, &board_fhi);
 
-    for (; freq <= freq_hi && !limit_hit; freq += FREQUENCY_STEP_MHZ) {
+    while (freq <= freq_hi && !limit_hit) {
         int best_here = -1;
         float prev_err = -1;
+        int flat = 0;
+        bool inside = false;
 
         while (mv <= mv_hi) {
-            autotune_result_t * r = add_result();
+            // The rows that are left are for fine tuning, confirming and the chips
+            autotune_result_t * r = at.result_count < COARSE_RESULTS ? add_result() : NULL;
             if (!r) {
                 limit_hit = true;
                 break;
             }
 
+            memset(&chips_now, 0, sizeof(chips_now));
+            chip_samples = per_chip ? &chips_now : NULL;
             step_outcome_t outcome = run_point(freq, mv, MEASURE_S, r);
+            chip_samples = NULL;
 
             xSemaphoreTake(lock, portMAX_DELAY);
             at.result_count++;
@@ -724,12 +1032,7 @@ static void run(void)
             if (outcome == STEP_ABORT) {
                 char msg[96];
                 snprintf(msg, sizeof(msg), "Aborted: %s", r->note);
-                // Leave the settings alone if the user changed them, or if the
-                // firmware's own protection (overheat, fault) has taken over.
-                bool restore = strcmp(r->note, "mining was paused") == 0
-                            || strcmp(r->note, "no samples") == 0
-                            || strcmp(r->note, "hardware fault") == 0;
-                finish(STATE_ABORTED, msg, restore);
+                finish(STATE_ABORTED, msg, restore_after(r->note));
                 return;
             }
             if (outcome == STEP_LIMIT) {
@@ -737,50 +1040,80 @@ static void run(void)
                 break;
             }
 
+            // A few chips making the errors: slow those, instead of more voltage for all
+            if (per_chip && r->error_pct > target && outlier_tries > 0) {
+                int8_t steps[AUTOTUNE_MAX_CHIPS];
+                memcpy(steps, chip_steps, sizeof(steps));
+                if (slow_outliers(&chips_now, chip_count(), target, steps)) {
+                    outlier_tries--;
+                    set_chips(steps);
+                    strlcpy(r->note, "chips slowed", sizeof(r->note));
+                    continue;   // the same point again, without those chips' errors
+                }
+            }
+
             if (best_here < 0 || valid_hashrate(r) > valid_hashrate(&at.results[best_here])) {
                 best_here = at.result_count - 1;
             }
-            if (r->error_pct <= at.params.error_target) break;
-            if (prev_err >= 0 && prev_err - r->error_pct < MIN_ERROR_IMPROVEMENT) {
-                strlcpy(r->note, "more voltage stopped helping", sizeof(r->note));
+            if (r->error_pct <= target) {
+                inside = true;
                 break;
             }
+            // Twice in a row hardly fewer errors: once can be the noise of the measurement
+            if (prev_err >= 0 && prev_err - r->error_pct < MIN_ERROR_IMPROVEMENT) {
+                if (++flat >= 2) {
+                    strlcpy(r->note, "more voltage stopped helping", sizeof(r->note));
+                    break;
+                }
+            } else {
+                flat = 0;
+            }
             prev_err = r->error_pct;
-            mv += VOLTAGE_STEP_MV;
+            mv += mv_step;
         }
 
         if (best_here >= 0) mv = at.results[best_here].mv;
-        if (mv > mv_hi) break;
+        if (mv > mv_hi || limit_hit) break;
+        if (inside) {
+            any_inside = true;
+            if (below) break;   // the first frequency under the window that holds
+            freq += freq_step;
+            continue;
+        }
+        // No voltage brought this frequency inside the error target: a higher one won't
+        // get there either. When that is the bottom of the window, the window starts
+        // too fast for this chip: look under it, where it is only easier on the miner.
+        if (any_inside || freq < board_flo + FREQUENCY_STEP_MHZ) break;
+        below = true;
+        freq -= FREQUENCY_STEP_MHZ;
+        if (freq < freq_lo) freq_lo = freq;
     }
+    range_end = !limit_hit && freq > freq_hi;
 
 pick:
-    // Pick the best point for the chosen profile.
-    int best = -1;
-    for (int i = 0; i < at.result_count; i++) {
-        const autotune_result_t * r = &at.results[i];
-        if (!r->ok) continue;
-        if (best < 0 || better(r, &at.results[best])) best = i;
-    }
-
+    // Pick the best point for the chosen profile, among those inside the error target.
+    int best = pick_best(at.results, at.result_count, target, efficiency, rejected);
     if (best < 0) {
         finish(STATE_DONE, "No usable point found. Original settings restored.", true);
         return;
     }
-    int coarse_best = best;
 
-    // Refine: small steps around the best point.
     step_outcome_t outcome;
     int idx;
+
+    // Refine: small steps around the best point.
     // (Refining stops by itself at the first limit or error.)
     {
-        if (at.params.profile == AUTOTUNE_PROFILE_EFFICIENCY) {
+        if (efficiency) {
             // A little less voltage at the same frequency
             for (int i = 1; i <= 2; i++) {
                 uint16_t v = at.results[best].mv - REFINE_STEP_MV;
                 if (v < mv_lo) break;
                 if (!extra_point(at.results[best].freq, v, MEASURE_S, "fine tuning", &idx, &outcome)) return;
-                if (outcome != STEP_OK || at.results[idx].error_pct > at.params.error_target) break;
-                if (better(&at.results[idx], &at.results[best])) best = idx; else break;
+                int won = challenger(&idx, best, outcome);
+                if (won < 0) return;
+                if (!won) break;
+                best = idx;
             }
         } else {
             // A little more frequency at the same voltage
@@ -788,38 +1121,79 @@ pick:
                 uint16_t f = at.results[best].freq + REFINE_STEP_MHZ;
                 if (f > freq_hi) break;
                 if (!extra_point(f, at.results[best].mv, MEASURE_S, "fine tuning", &idx, &outcome)) return;
-                if (outcome != STEP_OK || at.results[idx].error_pct > at.params.error_target) break;
-                if (better(&at.results[idx], &at.results[best])) best = idx; else break;
+                int won = challenger(&idx, best, outcome);
+                if (won < 0) return;
+                if (!won) break;
+                best = idx;
             }
         }
     }
 
-    // Confirm the winner with a longer measurement before settling on it.
+    // Less voltage for more frequency draws about the same power. The search only
+    // ever went up in both, so this is still untried. Worth the time where the power
+    // is what stopped the search and the errors leave room: less voltage means more of them.
+    if (full_search && !efficiency && at.results[best].power > at.params.max_power * 0.97f
+        && at.results[best].error_pct <= target / 2) {
+        const uint16_t base_freq = at.results[best].freq, base_mv = at.results[best].mv;
+        for (int k = 1; k <= 2; k++) {
+            if (base_mv < mv_lo + k * REFINE_STEP_MV) break;
+            uint16_t v = base_mv - k * REFINE_STEP_MV;
+            uint16_t f = trade_freq(base_freq, base_mv, v, freq_hi);
+            int won = 0;
+            // The estimate can come out just over the limit: then one step less
+            for (int t = 0; t < 2 && f > base_freq && !won; t++, f -= REFINE_STEP_MHZ) {
+                if (!extra_point(f, v, MEASURE_S, "less voltage", &idx, &outcome)) return;
+                won = challenger(&idx, best, outcome);
+                if (won < 0) return;
+            }
+            if (!won) break;
+            best = idx;
+        }
+    }
+
+    // Confirm the winner with a longer measurement before settling on it. A point
+    // that doesn't hold is out, and the next best one gets its turn.
     static chip_samples_t confirmation;
-    bool per_chip = at.params.per_chip && ASIC_has_chip_frequency(GLOBAL_STATE);
-    memset(&confirmation, 0, sizeof(confirmation));
-    set_message("Confirming the best point with a longer measurement");
-    chip_samples = per_chip ? &confirmation : NULL;
-    bool going = extra_point(at.results[best].freq, at.results[best].mv, CONFIRM_S, "confirmation", &idx, &outcome);
-    chip_samples = NULL;
-    if (!going) return;
-    bool confirmed = idx >= 0 && outcome == STEP_OK && at.results[idx].ok
-                  && at.results[idx].error_pct <= fmaxf(at.params.error_target * 1.5f, at.results[best].error_pct + 1.0f);
-    if (confirmed) {
-        best = idx;
-    } else {
-        // idx is -1 when the result table was already full
-        if (idx >= 0) strlcpy(at.results[idx].note, "not confirmed", sizeof(at.results[idx].note));
-        best = coarse_best;
+    bool confirmed = false;
+    for (int attempt = 0; attempt < 3 && best >= 0; attempt++) {
+        memset(&confirmation, 0, sizeof(confirmation));
+        set_message("Confirming the best point with a longer measurement");
+        chip_samples = per_chip ? &confirmation : NULL;
+        bool going = extra_point(at.results[best].freq, at.results[best].mv, CONFIRM_S, "confirmation", &idx, &outcome);
+        chip_samples = NULL;
+        if (!going) return;
+        float most = usable(&at.results[best], target) ? target + CONFIRM_SLACK : at.results[best].error_pct + 1.0f;
+        confirmed = idx >= 0 && outcome == STEP_OK && at.results[idx].ok && at.results[idx].error_pct <= most;
+        if (confirmed) {
+            best = idx;
+            break;
+        }
+        // (a limit leaves its own note; idx is -1 when the result table was already full)
+        if (idx >= 0 && outcome == STEP_OK) strlcpy(at.results[idx].note, "not confirmed", sizeof(at.results[idx].note));
+        uint16_t f = at.results[best].freq, v = at.results[best].mv;
+        for (int i = 0; i < at.result_count; i++) {
+            if (at.results[i].freq == f && at.results[i].mv == v) rejected[i] = true;
+        }
+        best = pick_best(at.results, at.result_count, target, efficiency, rejected);
+    }
+    if (!confirmed) {
+        finish(STATE_DONE, "No point held in the confirmation. Original settings restored.", true);
+        return;
     }
 
     const autotune_result_t * b = &at.results[best];
-    if (per_chip && !tune_chips(b, freq_hi, confirmed ? &confirmation : NULL)) return;
+    autotune_result_t with_chips = *b;   // what the miner gives with the chip steps that are kept
+    if (per_chip && !tune_chips(b, freq_lo, freq_hi, &confirmation, &with_chips)) return;
     apply_point(b->freq, b->mv);
+    b = &with_chips;
 
     char msg[96];
-    snprintf(msg, sizeof(msg), "Done. Applied %u MHz / %u mV (%.0f GH/s valid, %.1f J/TH).",
-             b->freq, b->mv, valid_hashrate(b), joules_per_th(b));
+    // Limits set higher than the chip's own range can use: say so, or the run
+    // looks as if it ignored them.
+    range_end = range_end && b->freq + REFINE_STEPS * REFINE_STEP_MHZ > freq_hi;
+    snprintf(msg, sizeof(msg), "Done. Applied %u MHz / %u mV (%.0f GH/s valid, %.1f J/TH).%s",
+             b->freq, b->mv, valid_hashrate(b), joules_per_th(b),
+             below ? " Found below your window." : range_end ? " The chip's range ends here." : "");
     {
         char note[116];
         int len = snprintf(note, sizeof(note), "Autotune: %u MHz / %u mV, %.0f GH/s valid, %.1f J/TH", b->freq, b->mv, valid_hashrate(b), joules_per_th(b));
@@ -838,6 +1212,7 @@ pick:
     xSemaphoreGive(lock);
     lottup_config_set_u16(KT_KEY_FREQ, b->freq);
     lottup_config_set_u16(KT_KEY_MV, b->mv);
+    lottup_config_set_u16(KT_KEY_MV_TOP, at.params.mv_max ? mv_hi : 0);
     lottup_config_set_float(KT_KEY_TEMP, at.params.max_temp);
     lottup_config_set_float(KT_KEY_VR, at.params.max_vr_temp);
     lottup_config_set_float(KT_KEY_POWER, at.params.max_power);
@@ -862,8 +1237,11 @@ static struct {
     double temp, vr, power, err, fan;
     int cool_evals;
     int high_err_evals;
+    int calm_evals;                // checks in a row with few errors while the voltage is raised
+    int volt_block;                // checks to wait before a raised voltage is taken back
     uint16_t last_freq, last_mv;   // what keep-tuned last saw or set
     char last_action[160];
+    float current;                             // mA, summed over the window
     chip_samples_t chips;                      // each chip over the window
     uint8_t chip_bad[AUTOTUNE_MAX_CHIPS];      // evaluations in a row with many errors
 } kt;
@@ -871,7 +1249,7 @@ static struct {
 static void kt_reset_window(void)
 {
     kt.ticks = kt.samples = 0;
-    kt.temp = kt.vr = kt.power = kt.err = kt.fan = 0;
+    kt.temp = kt.vr = kt.power = kt.err = kt.fan = kt.current = 0;
     memset(&kt.chips, 0, sizeof(kt.chips));
 }
 
@@ -1069,6 +1447,13 @@ static float kt_trial_gain(float freq_mhz, const int8_t * steps, int down, int u
     return gain;
 }
 
+// Whether the power limit leaves room for a step up in voltage: power goes
+// with the voltage squared, so on a large board a step costs several watts.
+static bool kt_volt_room(float power, float max_power, uint16_t mv)
+{
+    return mv > 0 && power + power * 2.0f * VOLTAGE_STEP_MV / mv + 1.0f <= max_power;
+}
+
 // Returns true when single chips are the problem, so the common voltage is left alone.
 static bool kt_tune_chips(const chip_samples_t * window, float target, bool headroom, float power_room, uint16_t freq, int * stepped_down)
 {
@@ -1095,7 +1480,7 @@ static bool kt_tune_chips(const chip_samples_t * window, float target, bool head
     for (int i = 0; i < count; i++) {
         if (single_chips && error_pct[i] > target * 2) {
             if (kt.chip_bad[i] < 200) kt.chip_bad[i]++;
-            if (steps[i] <= -CHIP_MAX_STEPS) {
+            if (steps[i] <= -KT_CHIP_LOW_STEPS) {
                 // At its lowest step and still many errors: this cannot be solved per chip
                 stuck = true;
                 if (kt.chip_bad[i] == 2) {
@@ -1140,7 +1525,9 @@ static bool kt_tune_chips(const chip_samples_t * window, float target, bool head
 
         float after_down = kc.down >= 0 ? chip_error(&kc.after, kc.down) : 0, after_up = kc.up >= 0 ? chip_error(&kc.after, kc.up) : 0;
         float gain = kt_trial_gain(freq, steps, kc.down, kc.up, kc.error_down, after_down, kc.error_up, after_up);
-        bool keep = gain >= KT_TRIAL_GAIN;
+        // A chip that reported nothing has no errors either: that is no result
+        bool silent = (kc.down >= 0 && kc.after.hashrate[kc.down] <= 0) || (kc.up >= 0 && kc.after.hashrate[kc.up] <= 0);
+        bool keep = !silent && gain >= KT_TRIAL_GAIN;
         char text[160] = "";
         len = 0;
         if (kc.down >= 0) {
@@ -1255,6 +1642,7 @@ static void keep_tuned_tick(void)
     kt.power += pm->power;
     kt.err += GLOBAL_STATE->SYSTEM_MODULE.error_percentage;
     kt.fan += pm->fan_perc;
+    kt.current += pm->current;
     kt.samples++;
     bool per_chip = ASIC_has_chip_frequency(GLOBAL_STATE);
     if (per_chip) sample_chips(&kt.chips);
@@ -1262,6 +1650,7 @@ static void keep_tuned_tick(void)
 
     float temp = kt.temp / kt.samples, vr = kt.vr / kt.samples, power = kt.power / kt.samples, err = kt.err / kt.samples;
     float fan = kt.fan / kt.samples;
+    float amps = kt.current / kt.samples / 1000.0f;
     chip_samples_t chips = kt.chips;
     kt_reset_window();
 
@@ -1277,6 +1666,11 @@ static void keep_tuned_tick(void)
     uint16_t freq_lo, freq_hi, mv_lo, mv_hi;
     options_range(asic->frequency_options, &freq_lo, &freq_hi);
     options_range(asic->voltage_options, &mv_lo, &mv_hi);
+    // Keep tuned stays under the highest voltage of the run's window. Without a
+    // window that is the standard range, or what was tuned beyond it.
+    uint16_t top = lottup_config_get_u16(KT_KEY_MV_TOP, 0);
+    if (!top) top = asic->autotune_voltage_max;
+    if (top && top < mv_hi) mv_hi = top < tuned_mv ? tuned_mv : top;
 
     // The fan holds the ASIC near its target temperature, so temperature alone
     // says little: it's only "hot" past the limit, or near it with the fan
@@ -1291,7 +1685,10 @@ static void keep_tuned_tick(void)
         for (int i = 0; i < chip_count(); i++) below += top[i] > chip_steps[i] ? (top[i] - chip_steps[i]) * CHIP_STEP_MHZ : 0;
         if (chip_count()) lost += below / chip_count() / cur_freq;
     }
-    bool hot = temp > max_temp || vr > max_vr - 2 || power > max_power || (temp > max_temp - 1 && fan > 95);
+    // The regulator's current counts like heat: over the share the autotune keeps to, a step down
+    float current_max = VCORE_get_iout_warn() * CURRENT_SHARE;
+    bool much_current = current_max > 0 && amps > current_max;
+    bool hot = temp > max_temp || vr > max_vr - 2 || over_power(power, max_power) || (temp > max_temp - 1 && fan > 95) || much_current;
     if (hot) {
         kt.cool_evals = 0;
         if (kc.active) {
@@ -1311,14 +1708,16 @@ static void keep_tuned_tick(void)
         return;
     }
 
-    bool headroom = temp < max_temp - 1 && vr < max_vr - 8 && fan < 80 && power < max_power - 1;
+    bool headroom = temp < max_temp - 1 && vr < max_vr - 8 && fan < 80 && power < max_power - 1
+                    && (current_max <= 0 || amps < current_max * 0.95f);
     int chips_down = 0, volts_up = 0;
     bool single_chips = per_chip && kt_tune_chips(&chips, target, headroom, max_power - power, cur_freq, &chips_down);
 
     if (err > target * 2 && !single_chips) {
         if (++kt.high_err_evals >= 2 && cur_mv + VOLTAGE_STEP_MV <= mv_hi && cur_mv + VOLTAGE_STEP_MV <= tuned_mv + KT_EXTRA_MV
-            && power < max_power - 1) {
+            && kt_volt_room(power, max_power, cur_mv)) {
             kt.high_err_evals = 0;
+            kt.volt_block = KT_TRIAL_BLOCK;
             snprintf(why, sizeof(why), "ASIC errors up to %.1f%%", err);
             kt_set(cur_freq, cur_mv + VOLTAGE_STEP_MV, why);
             volts_up = 1;
@@ -1327,6 +1726,24 @@ static void keep_tuned_tick(void)
         kt.high_err_evals = 0;
     }
     kt_week_note(0, volts_up, chips_down, lost);
+    if (volts_up) {   // one change at a time
+        kt.cool_evals = kt.calm_evals = 0;
+        return;
+    }
+
+    // A raised voltage is taken back once the errors have been low for an hour,
+    // and not within half a day of the raise: otherwise it would stay for good.
+    if (kt.volt_block) kt.volt_block--;
+    if (cur_mv > tuned_mv && err < target / 2 && !kt.volt_block && !kc.active) {
+        if (++kt.calm_evals >= KT_COOL_EVALS) {
+            kt.calm_evals = 0;
+            uint16_t v = cur_mv - VOLTAGE_STEP_MV < tuned_mv ? tuned_mv : cur_mv - VOLTAGE_STEP_MV;
+            kt_set(cur_freq, v, "Few errors again");
+            return;
+        }
+    } else {
+        kt.calm_evals = 0;
+    }
 
     if (cur_freq < tuned_freq && headroom) {
         if (++kt.cool_evals >= KT_COOL_EVALS) {
@@ -1424,6 +1841,20 @@ esp_err_t AUTOTUNE_start(const autotune_params_t * params)
         || params->error_target < LIMIT_ERROR_MIN || params->error_target > LIMIT_ERROR_MAX) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (has_window(params)) {
+        // A window outside what the board allows, or upside down, is refused, not bent into shape
+        uint16_t flo, fhi, vlo, vhi, wflo, wfhi, wvlo, wvhi;
+        options_range(GLOBAL_STATE->DEVICE_CONFIG.family.asic.frequency_options, &flo, &fhi);
+        options_range(GLOBAL_STATE->DEVICE_CONFIG.family.asic.voltage_options, &vlo, &vhi);
+        search_range(params, &wflo, &wfhi, &wvlo, &wvhi);
+        if ((params->freq_min && (params->freq_min < flo || params->freq_min > fhi))
+            || (params->freq_max && (params->freq_max < flo || params->freq_max > fhi))
+            || (params->mv_min && (params->mv_min < vlo || params->mv_min > vhi))
+            || (params->mv_max && (params->mv_max < vlo || params->mv_max > vhi))
+            || wflo > wfhi || wvlo > wvhi) {
+            return ESP_ERR_INVALID_ARG;
+        }
+    }
 
     xSemaphoreTake(lock, portMAX_DELAY);
     memset(&at, 0, sizeof(at));
@@ -1445,11 +1876,35 @@ esp_err_t AUTOTUNE_start(const autotune_params_t * params)
     nvs_config_set_u16(NVS_CONFIG_AUTOTUNE_ORIG_MV, at.orig_mv);
     nvs_config_set_bool(NVS_CONFIG_AUTOTUNE_ACTIVE, true);
 
-    // Every run measures with all chips on the common frequency
-    if (ASIC_has_chip_frequency(GLOBAL_STATE)) set_chips(NULL);
+    // The search measures with all chips on the common frequency. The short
+    // runs start from the settings of now, and the chips' steps belong to those.
+    if (ASIC_has_chip_frequency(GLOBAL_STATE) && !params->quick && !params->from_table) set_chips(NULL);
 
     xTaskNotifyGive(task_handle);
     return ESP_OK;
+}
+
+esp_err_t AUTOTUNE_start_again(bool quick, autotune_params_t * used)
+{
+    autotune_params_t params = {
+        .profile = AUTOTUNE_PROFILE_MAX_HASHRATE,
+        .max_temp = clampf(lottup_config_get_float(KT_KEY_TEMP, 68), LIMIT_TEMP_MIN, LIMIT_TEMP_MAX),
+        .max_vr_temp = clampf(lottup_config_get_float(KT_KEY_VR, 80), LIMIT_VR_TEMP_MIN, LIMIT_VR_TEMP_MAX),
+        .max_power = clampf(lottup_config_get_float(KT_KEY_POWER, AUTOTUNE_default_max_power()), LIMIT_POWER_MIN, power_cap()),
+        .error_target = clampf(lottup_config_get_float(KT_KEY_ERR, 3), LIMIT_ERROR_MIN, LIMIT_ERROR_MAX),
+        .quick = quick,
+        .per_chip = true,
+    };
+    if (used) *used = params;
+    return AUTOTUNE_start(&params);
+}
+
+void AUTOTUNE_message(char * buf, size_t len)
+{
+    if (!lock) lock = xSemaphoreCreateMutex();
+    xSemaphoreTake(lock, portMAX_DELAY);
+    strlcpy(buf, at.message, len);
+    xSemaphoreGive(lock);
 }
 
 void AUTOTUNE_recover_after_reboot(void)
@@ -1539,6 +1994,23 @@ cJSON * AUTOTUNE_status_json(void)
     cJSON_AddNumberToObject(root, "defaultMaxPower", fminf(AUTOTUNE_default_max_power(), power_cap()));
     cJSON_AddNumberToObject(root, "maxPowerLimit", power_cap());
     cJSON_AddNumberToObject(root, "powerSupplyCap", lottup_health_power_cap());
+    {
+        // What the board allows, and where a run without a window stops
+        autotune_params_t none = {0};
+        const AsicConfig * asic = &GLOBAL_STATE->DEVICE_CONFIG.family.asic;
+        uint16_t flo, fhi, vlo, vhi, sflo, sfhi, svlo, svhi;
+        options_range(asic->frequency_options, &flo, &fhi);
+        options_range(asic->voltage_options, &vlo, &vhi);
+        search_range(&none, &sflo, &sfhi, &svlo, &svhi);
+        cJSON_AddStringToObject(root, "board", GLOBAL_STATE->DEVICE_CONFIG.family.name);
+        cJSON * range = cJSON_AddObjectToObject(root, "range");
+        cJSON_AddNumberToObject(range, "minFrequency", flo);
+        cJSON_AddNumberToObject(range, "maxFrequency", fhi);
+        cJSON_AddNumberToObject(range, "minVoltage", vlo);
+        cJSON_AddNumberToObject(range, "maxVoltage", vhi);
+        cJSON_AddNumberToObject(range, "standardMaxFrequency", sfhi);
+        cJSON_AddNumberToObject(range, "standardMaxVoltage", svhi);
+    }
     if (GLOBAL_STATE && ASIC_has_chip_frequency(GLOBAL_STATE)) {
         float offsets[AUTOTUNE_MAX_CHIPS];
         AUTOTUNE_chip_offsets(offsets, AUTOTUNE_MAX_CHIPS);
@@ -1555,6 +2027,15 @@ cJSON * AUTOTUNE_status_json(void)
         cJSON_AddNumberToObject(root, "maxVrTemp", at.params.max_vr_temp);
         cJSON_AddNumberToObject(root, "maxPower", at.params.max_power);
         cJSON_AddNumberToObject(root, "errorTarget", at.params.error_target);
+        if (has_window(&at.params)) {
+            uint16_t flo, fhi, vlo, vhi;
+            search_range(&at.params, &flo, &fhi, &vlo, &vhi);
+            cJSON * w = cJSON_AddObjectToObject(root, "window");
+            cJSON_AddNumberToObject(w, "minFrequency", flo);
+            cJSON_AddNumberToObject(w, "maxFrequency", fhi);
+            cJSON_AddNumberToObject(w, "minVoltage", vlo);
+            cJSON_AddNumberToObject(w, "maxVoltage", vhi);
+        }
         cJSON_AddNumberToObject(root, "originalFrequency", at.orig_freq);
         cJSON_AddNumberToObject(root, "originalVoltage", at.orig_mv);
         cJSON_AddNumberToObject(root, "elapsedSeconds", (double) ((esp_timer_get_time() - at.started_us) / 1000000));

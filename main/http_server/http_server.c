@@ -1249,6 +1249,13 @@ static esp_err_t POST_autotune(httpd_req_t * req)
         params.quick = cJSON_IsString(mode) && strcmp(mode->valuestring, "quick") == 0;
         params.from_table = cJSON_IsString(mode) && strcmp(mode->valuestring, "saved") == 0;
         params.per_chip = cJSON_IsTrue(cJSON_GetObjectItem(root, "perChip"));
+        cJSON * window = cJSON_GetObjectItem(root, "window");
+        if (cJSON_IsObject(window) && !params.quick && !params.from_table) {
+            params.freq_min = (uint16_t) json_number_or(window, "minFrequency", 0);
+            params.freq_max = (uint16_t) json_number_or(window, "maxFrequency", 0);
+            params.mv_min = (uint16_t) json_number_or(window, "minVoltage", 0);
+            params.mv_max = (uint16_t) json_number_or(window, "maxVoltage", 0);
+        }
         err = AUTOTUNE_start(&params);
     } else {
         cJSON_Delete(root);

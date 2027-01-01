@@ -12,5 +12,7 @@ int16_t VCORE_get_voltage_mv(GlobalState * GLOBAL_STATE);
 esp_err_t VCORE_check_fault(GlobalState * GLOBAL_STATE);
 const char* VCORE_get_fault_string(GlobalState * GLOBAL_STATE);
 uint8_t VCORE_get_phase_count(GlobalState * GLOBAL_STATE);
+// The regulator's output current warning level in A, 0 when the board has none configured
+float VCORE_get_iout_warn(void);
 
 #endif /* VCORE_H_ */

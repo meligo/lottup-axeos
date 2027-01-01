@@ -49,6 +49,13 @@ static void log_tps546_config(const FamilyConfig *family, const TPS546_CONFIG *c
              config->TPS546_INIT_COMPENSATION_CONFIG[4]);
 }
 
+static float iout_warn_a;
+
+float VCORE_get_iout_warn(void)
+{
+    return iout_warn_a;
+}
+
 static TPS546_CONFIG get_tps546_config(const FamilyConfig * family)
 {
     TPS546_CONFIG config = family->tps546_config ? *family->tps546_config : TPS546_CONFIG_DEFAULT;
@@ -96,6 +103,7 @@ static TPS546_CONFIG get_tps546_config(const FamilyConfig * family)
         config.TPS546_INIT_FREQUENCY = nvs_config_get_u16(NVS_CONFIG_TPS546_FREQUENCY);
     }
 
+    iout_warn_a = config.TPS546_INIT_IOUT_OC_WARN_LIMIT;
     log_tps546_config(family, &config);
     return config;
 }

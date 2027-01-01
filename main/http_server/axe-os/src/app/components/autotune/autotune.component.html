@@ -10,6 +10,32 @@
   @if (!running) {
     <div class="flex flex-col gap-3 mt-4">
       <div class="flex flex-col md:flex-row md:items-center gap-2">
+        <label for="autotunePreset" class="w-full md:w-3/12 font-medium">Preset</label>
+        <div class="w-full md:w-9/12">
+          <div class="flex flex-wrap gap-2">
+            <select id="autotunePreset" class="input-text flex-1" [(ngModel)]="presetName" (ngModelChange)="applyPreset()" data-testid="preset">
+              <option value="">No preset</option>
+              @for (p of builtInPresets; track p.name) {
+                <option [value]="p.name">{{ p.name }}</option>
+              }
+              @for (p of userPresets; track p.name) {
+                <option [value]="p.name">{{ p.name }}</option>
+              }
+            </select>
+            @if (selectedPreset && !selectedPreset.builtIn) {
+              <button class="btn btn-secondary text-sm" (click)="deletePreset()" data-testid="delete-preset">Delete preset</button>
+            }
+          </div>
+          <div class="flex flex-wrap gap-2 mt-2">
+            <input class="input-text flex-1" type="text" maxlength="40" placeholder="Name of your preset" [(ngModel)]="newPresetName" data-testid="preset-name" />
+            <button class="btn btn-secondary text-sm" [disabled]="!newPresetName.trim()" (click)="savePreset()" data-testid="save-preset">Save as preset</button>
+          </div>
+          <p class="text-secondary text-sm mt-1">
+            A preset fills in the fields below; you can still change them before you start. Your own presets are kept in this browser.
+          </p>
+        </div>
+      </div>
+      <div class="flex flex-col md:flex-row md:items-center gap-2">
         <label for="autotuneProfile" class="w-full md:w-3/12 font-medium">Profile</label>
         <div class="w-full md:w-9/12">
           <select id="autotuneProfile" class="input-text" [(ngModel)]="profile">
@@ -63,8 +89,46 @@
           </p>
         </div>
       }
+      @if (status?.range; as range) {
+        <div>
+          <label class="flex items-start gap-2 leading-snug">
+            <input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="advanced" (ngModelChange)="toggleAdvanced()" data-testid="advanced" />
+            Advanced: choose the range to search in
+          </label>
+          @if (advanced) {
+            <p class="text-secondary text-sm mt-1">
+              "Start autotune" then searches only between these values, in smaller steps when the range is narrow. The limits above stay in force.
+            </p>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-2 mt-2" data-testid="window">
+              <label class="flex flex-col gap-1 text-sm"><span>Lowest frequency (MHz)</span>
+                <input class="input-text" type="number" [min]="range.minFrequency" [max]="range.maxFrequency" [(ngModel)]="window.minFrequency" /></label>
+              <label class="flex flex-col gap-1 text-sm"><span>Highest frequency (MHz)</span>
+                <input class="input-text" type="number" [min]="range.minFrequency" [max]="range.maxFrequency" [(ngModel)]="window.maxFrequency" /></label>
+              <label class="flex flex-col gap-1 text-sm"><span>Lowest core voltage (mV)</span>
+                <input class="input-text" type="number" [min]="range.minVoltage" [max]="range.maxVoltage" [(ngModel)]="window.minVoltage" /></label>
+              <label class="flex flex-col gap-1 text-sm"><span>Highest core voltage (mV)</span>
+                <input class="input-text" type="number" [min]="range.minVoltage" [max]="range.maxVoltage" [(ngModel)]="window.maxVoltage" /></label>
+            </div>
+            <p class="text-secondary text-sm mt-1" data-testid="window-range">
+              This board allows {{ range.minFrequency }} to {{ range.maxFrequency }} MHz and {{ range.minVoltage }} to {{ range.maxVoltage }} mV.
+            </p>
+            @if (windowError) {
+              <p class="text-red-500 text-sm mt-1" data-testid="window-error">{{ windowError }}</p>
+            }
+            @if (beyondStandard) {
+              <p class="text-orange-500 text-sm mt-1" data-testid="window-warning">
+                Above {{ range.standardMaxFrequency }} MHz or {{ range.standardMaxVoltage }} mV the miner needs more cooling than it came with, on the chip and on the voltage regulator. The autotune stops at your limits and at the regulator's current limit, and puts your settings back after a fault or a restart.
+              </p>
+              <label class="flex items-start gap-2 leading-snug mt-1">
+                <input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="cooled" data-testid="cooled" />
+                My miner has extra cooling
+              </label>
+            }
+          }
+        </div>
+      }
       <div class="flex flex-wrap gap-2">
-        <button class="btn" [disabled]="busy" (click)="start()">Start autotune</button>
+        <button class="btn" [disabled]="!canStart" (click)="start()" data-testid="start">Start autotune</button>
         <button class="btn btn-secondary" [disabled]="busy" (click)="start('quick')">Quick re-tune</button>
         @if (status?.lastRun) {
           <button class="btn btn-secondary" [disabled]="busy" (click)="start('saved')" data-testid="from-last-run">Use the last run</button>
@@ -111,6 +175,16 @@
           Running for {{ formatDuration(status.elapsedSeconds) }}.
           Original settings: {{ status.originalFrequency }} MHz / {{ status.originalVoltage }} mV.
         </p>
+        @if (status.maxPower) {
+          <p class="text-secondary mt-1" data-testid="run-limits">
+            <span>Limits of this run:</span>
+            <span class="ml-1">{{ status.profile === 'efficiency' ? 'Max efficiency (J/TH)' : 'Max hashrate' }}</span>
+            @if (status.window; as w) {
+              <span class="ml-1" data-testid="run-window">{{ w.minFrequency }} to {{ w.maxFrequency }} MHz, {{ w.minVoltage }} to {{ w.maxVoltage }} mV,</span>
+            }
+            <span class="ml-1">at most {{ status.maxPower | lottupNumber: '1.0-1' }} W, ASIC up to {{ status.maxTemp | lottupNumber: '1.0-1' }} °C, regulator up to {{ status.maxVrTemp | lottupNumber: '1.0-1' }} °C, ASIC errors up to {{ status.errorTarget | lottupNumber: '1.0-1' }}%.</span>
+          </p>
+        }
       }
 
       @if (showsLastRun) {
@@ -142,22 +216,22 @@
             </thead>
             <tbody>
               @for (r of rows; track $index) {
-                <tr [class.text-primary]="r.applied">
+                <tr [class.font-bold]="r.applied">
                   <td>{{ r.frequency }}</td>
                   <td>{{ r.voltage }}</td>
                   @if (r.ok) {
                     <td>{{ r.hashrate | lottupNumber: '1.0-0' }}</td>
-                    <td>{{ r.errorPercentage | lottupNumber: '1.1-1' }}%</td>
+                    <td [class]="limitClass('error', r.errorPercentage)">{{ r.errorPercentage | lottupNumber: '1.1-1' }}%</td>
                     <td>{{ r.validHashrate | lottupNumber: '1.0-0' }}</td>
-                    <td>{{ r.power | lottupNumber: '1.1-1' }} W</td>
+                    <td [class]="limitClass('power', r.power)">{{ r.power | lottupNumber: '1.1-1' }} W</td>
                     <td>{{ r.joulesPerTh | lottupNumber: '1.1-1' }}</td>
-                    <td>{{ r.temp | lottupNumber: '1.0-0' }} °C</td>
-                    <td>{{ r.vrTemp | lottupNumber: '1.0-0' }} °C</td>
+                    <td [class]="limitClass('temp', r.temp)">{{ r.temp | lottupNumber: '1.0-0' }} °C</td>
+                    <td [class]="limitClass('vrTemp', r.vrTemp)">{{ r.vrTemp | lottupNumber: '1.0-0' }} °C</td>
                   } @else {
                     <td colspan="7" class="text-secondary">not measured</td>
                   }
-                  <td class="text-secondary text-sm">
-                    @if (r.applied) { <i class="pi pi-check"></i> applied }
+                  <td class="text-sm" [class.text-secondary]="r.ok" [class.text-red-500]="!r.ok" data-testid="row-note">
+                    @if (r.applied) { <span class="text-green-500"><i class="pi pi-check"></i> applied</span> }
                     {{ r.note }}
                   </td>
                 </tr>

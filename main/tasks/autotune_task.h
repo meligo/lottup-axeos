@@ -26,6 +26,9 @@ typedef struct {
     bool quick;          // start from the current settings instead of from scratch
     bool from_table;     // start from the best point of the last full run that fits these limits
     bool per_chip;       // boards with several chips: give each chip its own frequency at the end
+    // Advanced: the window to search in. 0 leaves a bound at the board's standard range.
+    uint16_t freq_min, freq_max;   // MHz
+    uint16_t mv_min, mv_max;       // mV
 } autotune_params_t;
 
 void AUTOTUNE_task(void * pvParameters);
@@ -34,6 +37,13 @@ void AUTOTUNE_task(void * pvParameters);
 // ready, ESP_ERR_INVALID_ARG if a limit is out of range.
 esp_err_t AUTOTUNE_start(const autotune_params_t * params);
 void AUTOTUNE_stop(void);
+
+// Starts a run with the limits of the last one (or the defaults), in the board's
+// standard range: for a start without the page, like a Telegram command.
+// `used` receives the limits it runs with.
+esp_err_t AUTOTUNE_start_again(bool quick, autotune_params_t * used);
+// The line the page shows under the state, like "Testing 650 MHz / 1150 mV"
+void AUTOTUNE_message(char * buf, size_t len);
 
 // Call early at boot, before the power management task reads the ASIC settings.
 void AUTOTUNE_recover_after_reboot(void);
