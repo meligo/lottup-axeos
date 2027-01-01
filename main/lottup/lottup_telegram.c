@@ -22,6 +22,7 @@
 #include "lottup_config.h"
 #include "lottup_netwatch.h"
 #include "lottup_summary.h"
+#include "autotune_task.h"
 #include "lottup_telegram.h"
 
 static const char * TAG = "lottup_telegram";
@@ -364,13 +365,15 @@ static void say_help(void)
     say(L("⛏ %s listens to:\n"
           "/status, /best, /pool, /payout, /summary, /version\n"
           "/pause, /resume, /restart\n"
+          "/autotune, /retune, /stoptune\n"
           "Add a miner's name to ask one miner: /status %s\n"
-          "The last three need a name or \"all\", and only work for the people allowed on the Lottup settings page: /restart %s",
+          "The last six need a name or \"all\", and only work for the people allowed on the Lottup settings page: /restart %s",
           "⛏ %s responde a:\n"
           "/estado, /melhor, /pool, /pagamento, /resumo, /versao\n"
           "/pausar, /retomar, /reiniciar\n"
+          "/afinar, /reafinar, /pararafinar\n"
           "Junta o nome de um mineiro para perguntar só a esse: /estado %s\n"
-          "Os três últimos precisam de um nome ou de \"todos\", e só funcionam para as pessoas autorizadas na página Definições Lottup: /reiniciar %s"),
+          "Os seis últimos precisam de um nome ou de \"todos\", e só funcionam para as pessoas autorizadas na página Definições Lottup: /reiniciar %s"),
         my_name(), my_name(), my_name());
 }
 
@@ -434,6 +437,9 @@ static bool register_commands(void)
         { "pause", "Pause mining: add a miner's name or all", "pausar|Pausar a mineração: junta o nome de um mineiro ou todos" },
         { "resume", "Mine again: add a miner's name or all", "retomar|Voltar a minerar: junta o nome de um mineiro ou todos" },
         { "restart", "Restart: add a miner's name or all", "reiniciar|Reiniciar: junta o nome de um mineiro ou todos" },
+        { "autotune", "Full autotune with the last limits: add a miner's name or all", "afinar|Autotune completo com os últimos limites: junta o nome de um mineiro ou todos" },
+        { "retune", "Quick re-tune from the current settings: add a miner's name or all", "reafinar|Reafinação rápida a partir das definições atuais: junta o nome de um mineiro ou todos" },
+        { "stoptune", "Stop the autotune and put the settings back: add a miner's name or all", "pararafinar|Parar o autotune e repor as definições: junta o nome de um mineiro ou todos" },
         { "help", "What the miners listen to", "ajuda|Ao que os mineiros respondem" },
     };
     bool portuguese = lottup_alerts_portuguese();
@@ -469,6 +475,7 @@ static void handle(const char * text, const cJSON * from)
     static const char * const same[][2] = {
         { "estado", "status" }, { "pagamento", "payout" }, { "melhor", "best" }, { "resumo", "summary" }, { "versao", "version" }, { "ajuda", "help" },
         { "pausar", "pause" }, { "retomar", "resume" }, { "reiniciar", "restart" },
+        { "afinar", "autotune" }, { "reafinar", "retune" }, { "pararafinar", "stoptune" },
     };
     char typed[16];
     strlcpy(typed, command, sizeof(typed));
@@ -480,7 +487,8 @@ static void handle(const char * text, const cJSON * from)
     if (target[0] && !all && strcasecmp(target, my_name()) != 0) return;   // for another miner
 
     SystemModule * sys = &GLOBAL_STATE->SYSTEM_MODULE;
-    bool changes = !strcmp(command, "pause") || !strcmp(command, "resume") || !strcmp(command, "restart");
+    bool changes = !strcmp(command, "pause") || !strcmp(command, "resume") || !strcmp(command, "restart")
+                   || !strcmp(command, "autotune") || !strcmp(command, "retune") || !strcmp(command, "stoptune");
     if (changes && !target[0]) {
         say(L("%s: which miner? /%s %s, or /%s all", "%s: qual mineiro? /%s %s, ou /%s todos"), my_name(), typed, my_name(), typed);
         return;
@@ -526,6 +534,36 @@ static void handle(const char * text, const cJSON * from)
     } else if (!strcmp(command, "resume")) {
         sys->mining_paused = false;
         say(L("▶ %s: mining again.", "▶ %s: a minerar outra vez."), my_name());
+    } else if (!strcmp(command, "autotune") || !strcmp(command, "retune")) {
+        bool quick = !strcmp(command, "retune");
+        char now[160];
+        if (AUTOTUNE_is_running()) {
+            AUTOTUNE_message(now, sizeof(now));
+            say(L("🎛 %s: an autotune is already running (%s). /stoptune %s stops it.", "🎛 %s: já há um autotune a correr (%s). /pararafinar %s pára-o."),
+                my_name(), now, my_name());
+            return;
+        }
+        // The limits of the last run and the board's standard range: a wider range is only chosen on the page
+        autotune_params_t used;
+        esp_err_t err = AUTOTUNE_start_again(quick, &used);
+        if (err != ESP_OK) {
+            say(L("⚠ %s: the autotune can't start now (the miner is paused, in a fault, or still starting up).",
+                  "⚠ %s: o autotune não pode começar agora (o mineiro está em pausa, em falha, ou ainda a arrancar)."), my_name());
+            return;
+        }
+        say(quick
+            ? L("🎛 %s: quick re-tune started, about half an hour.\n• At most %.0f W, ASIC %.0f °C, regulator %.0f °C, %.1f%% errors\n• /stoptune %s stops it and puts the settings back",
+                "🎛 %s: reafinação rápida iniciada, cerca de meia hora.\n• No máximo %.0f W, ASIC %.0f °C, regulador %.0f °C, %.1f%% de erros\n• /pararafinar %s pára-a e repõe as definições")
+            : L("🎛 %s: autotune started, about two hours. The miner keeps mining.\n• At most %.0f W, ASIC %.0f °C, regulator %.0f °C, %.1f%% errors\n• /stoptune %s stops it and puts the settings back",
+                "🎛 %s: autotune iniciado, cerca de duas horas. O mineiro continua a minerar.\n• No máximo %.0f W, ASIC %.0f °C, regulador %.0f °C, %.1f%% de erros\n• /pararafinar %s pára-o e repõe as definições"),
+            my_name(), used.max_power, used.max_temp, used.max_vr_temp, used.error_target, my_name());
+    } else if (!strcmp(command, "stoptune")) {
+        if (!AUTOTUNE_is_running()) {
+            say(L("🎛 %s: no autotune is running.", "🎛 %s: não há nenhum autotune a correr."), my_name());
+            return;
+        }
+        AUTOTUNE_stop();
+        say(L("🎛 %s: stopping the autotune, the settings from before go back.", "🎛 %s: a parar o autotune, as definições de antes são repostas."), my_name());
     } else if (!strcmp(command, "restart")) {
         say(L("🔄 %s: restarting now.", "🔄 %s: a reiniciar agora."), my_name());
         vTaskDelay(pdMS_TO_TICKS(1000));

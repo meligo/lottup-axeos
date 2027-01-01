@@ -193,7 +193,7 @@
         </div>
         <label class="flex items-start gap-2 leading-snug"><input class="shrink-0 mt-1" type="checkbox" [(ngModel)]="alerts.telegramCommands" /> Answer commands typed in the Telegram chat</label>
         <p class="text-secondary text-sm">
-          Type /help in the chat to see them: /status, /best, /pool, /payout, /summary, /pause, /resume and /restart.
+          Type /help in the chat to see them: /status, /best, /pool, /payout, /summary, /pause, /resume, /restart, /autotune, /retune and /stoptune.
           Every miner with this switched on answers for itself. Add a miner's name to ask only that one (/status Bitaxe1);
           commands that change something need a name or "all". Send one command at a time: the miners look about every 15 seconds,
           and only at the newest message of the chat above.
@@ -220,7 +220,7 @@
           </div>
         }
         <p class="text-secondary text-sm">
-          /pause, /resume and /restart are only obeyed from these people; anyone else gets "not allowed", and so does everyone while this is empty.
+          /pause, /resume, /restart and the autotune commands (/autotune, /retune, /stoptune) are only obeyed from these people; anyone else gets "not allowed", and so does everyone while this is empty.
           The other commands only read, and anyone in the chat can use them.
           Telegram tells a bot who the administrators of a group are, not the other members: they appear here once they have typed a command in the chat,
           and a refused command answers with that person's ID. Tick the people and save.
